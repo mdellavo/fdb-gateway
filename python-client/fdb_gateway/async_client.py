@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from typing import Any
+
+import grpc
+import grpc.aio
+
+from .async_transaction import AsyncTransaction
+from .proto import fdb_gateway_pb2 as pb2
+from .proto import fdb_gateway_pb2_grpc as pb2_grpc
+
+
+class AsyncFdbGatewayClient:
+    """
+    Async gRPC client for the FDB Gateway service (uses grpc.aio).
+
+    Usage::
+
+        async with AsyncFdbGatewayClient("localhost:50051") as c:
+            async with c.start_transaction() as tr:
+                await tr.set([(Key(["ns", "k"]), Value(b"hello"))])
+    """
+
+    def __init__(self, address: str = "localhost:50051") -> None:
+        self._channel = grpc.aio.insecure_channel(address)
+        self._stub = pb2_grpc.FdbGatewayStub(self._channel)
+
+    async def start_transaction(self) -> AsyncTransaction:
+        """Open a new server-side FDB transaction."""
+        resp = await self._stub.BeginTransaction(pb2.BeginTransactionRequest())
+        return AsyncTransaction(self._stub, resp.transaction_id)
+
+    def transactional(self, func: Callable) -> Callable:
+        """
+        Async decorator mirroring ``fdb.transactional``.
+
+        The decorated coroutine must accept an :class:`AsyncTransaction` as its
+        first positional argument. Semantics mirror :meth:`FdbGatewayClient.transactional`.
+
+        Example::
+
+            @client.transactional
+            async def write(tr: AsyncTransaction, key: Key, value: Value) -> None:
+                await tr.set([(key, value)])
+
+            await write(Key(["ns", "k"]), Value(b"v"))
+        """
+
+        @functools.wraps(func)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if args and isinstance(args[0], AsyncTransaction):
+                return await func(*args, **kwargs)
+            while True:
+                async with await self.start_transaction() as tr:
+                    try:
+                        return await func(tr, *args, **kwargs)
+                    except grpc.RpcError as e:
+                        if e.code() == grpc.StatusCode.ABORTED:
+                            await tr.rollback()
+                            continue
+                        raise
+
+        return wrapper
+
+    async def close(self) -> None:
+        await self._channel.close()
+
+    async def __aenter__(self) -> AsyncFdbGatewayClient:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        await self.close()

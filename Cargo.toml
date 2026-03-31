@@ -1,0 +1,37 @@
+[package]
+name = "fdb-gateway"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "fdb_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fdb-gateway"
+path = "src/main.rs"
+
+[dependencies]
+tokio              = { version = "1",    features = ["full"] }
+tonic              = { version = "0.12", features = ["transport"] }
+prost              = "0.13"
+prost-types        = "0.13"
+foundationdb       = { version = "0.9",  features = ["fdb-7_3"] }
+bytes              = "1"
+futures            = "0.3"
+tokio-stream       = "0.1"
+dashmap            = "6"
+uuid               = { version = "1", features = ["v4"] }
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow             = "1"
+
+[dev-dependencies]
+tokio-stream = "0.1"
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[lints.clippy]
+# tonic::Status is intentionally large; all service methods return Result<_, Status>
+result_large_err = "allow"

@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from typing import Any
+
+import grpc
+
+from .proto import fdb_gateway_pb2 as pb2
+from .proto import fdb_gateway_pb2_grpc as pb2_grpc
+from .transaction import Transaction
+
+
+class FdbGatewayClient:
+    """
+    Synchronous gRPC client for the FDB Gateway service.
+
+    Usage::
+
+        with FdbGatewayClient("localhost:50051") as c:
+            with c.start_transaction() as tr:
+                tr.set([(Key(["ns", "k"]), Value(b"hello"))])
+
+    All data operations must be performed within a transaction obtained from
+    :meth:`start_transaction` (or via :meth:`transactional`).
+    """
+
+    def __init__(self, address: str = "localhost:50051") -> None:
+        self._channel = grpc.insecure_channel(address)
+        self._stub = pb2_grpc.FdbGatewayStub(self._channel)
+
+    def start_transaction(self) -> Transaction:
+        """Open a new server-side FDB transaction."""
+        resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest())
+        return Transaction(self._stub, resp.transaction_id)
+
+    def transactional(self, func: Callable) -> Callable:
+        """
+        Decorator mirroring ``fdb.transactional``.
+
+        The decorated function must accept a :class:`Transaction` as its first
+        positional argument. When called:
+
+        - If the first argument is already a :class:`Transaction`, it is passed
+          through unchanged (enables composition of ``@transactional`` functions).
+        - Otherwise a new transaction is created, committed on success, and
+          rolled back on exception.
+        - On ``ABORTED`` gRPC status (FDB conflict / retry needed), the whole
+          function is re-executed in a fresh transaction.
+
+        Example::
+
+            @client.transactional
+            def increment(tr: Transaction, key: Key) -> None:
+                result = tr.get([key])
+                n = int.from_bytes(result[0][1].value or b"\\x00", "big")
+                tr.set([(key, Value((n + 1).to_bytes(8, "big")))])
+
+            increment(Key(["counters", "hits"]))           # new transaction
+            increment(existing_tr, Key(["counters", "x"])) # pass-through
+        """
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if args and isinstance(args[0], Transaction):
+                # Already inside a transaction — pass through
+                return func(*args, **kwargs)
+            while True:
+                with self.start_transaction() as tr:
+                    try:
+                        return func(tr, *args, **kwargs)
+                    except grpc.RpcError as e:
+                        if e.code() == grpc.StatusCode.ABORTED:
+                            tr.rollback()
+                            continue  # retry
+                        raise
+
+        return wrapper
+
+    def close(self) -> None:
+        self._channel.close()
+
+    def __enter__(self) -> FdbGatewayClient:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()

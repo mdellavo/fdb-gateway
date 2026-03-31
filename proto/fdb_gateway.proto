@@ -1,0 +1,70 @@
+syntax = "proto3";
+package fdb_gateway.v1;
+
+import "google/protobuf/empty.proto";
+
+// A key encoded as FDB tuple-packed bytes (produced by fdb.tuple.pack() on the client).
+message Key {
+  bytes packed = 1;
+}
+
+message KeyValue {
+  Key   key   = 1;
+  bytes value = 2;
+}
+
+message KeyResult {
+  Key            key   = 1;
+  optional bytes value = 2; // absent = key not found
+}
+
+// --- Transaction lifecycle ---
+
+message BeginTransactionRequest  {}
+message BeginTransactionResponse { string transaction_id = 1; }
+message CommitRequest            { string transaction_id = 1; }
+message RollbackRequest          { string transaction_id = 1; }
+
+// --- Data operations ---
+
+message GetRequest {
+  string       transaction_id = 1;
+  repeated Key keys           = 2;
+}
+message GetResponse { repeated KeyResult results = 1; }
+
+message SetRequest {
+  string            transaction_id = 1;
+  repeated KeyValue entries        = 2;
+}
+
+message DeleteRequest {
+  string       transaction_id = 1;
+  repeated Key keys           = 2;
+}
+
+message GetRangeRequest {
+  string transaction_id = 1;
+  Key    low            = 2;
+  Key    high           = 3;
+  int32  limit          = 4; // max total results, 0 = no limit
+  bool   descending     = 5;
+  int32  page_size      = 6; // results per stream page, 0 = server default (1000)
+}
+
+message GetRangePage {
+  repeated KeyValue results = 1;
+}
+
+service FdbGateway {
+  rpc BeginTransaction (BeginTransactionRequest) returns (BeginTransactionResponse);
+  rpc Commit           (CommitRequest)           returns (google.protobuf.Empty);
+  rpc Rollback         (RollbackRequest)         returns (google.protobuf.Empty);
+
+  rpc Get      (GetRequest)      returns (GetResponse);
+  rpc Set      (SetRequest)      returns (google.protobuf.Empty);
+  rpc Delete   (DeleteRequest)   returns (google.protobuf.Empty);
+
+  // Server-streaming: sends pages until range is exhausted or limit reached.
+  rpc GetRange (GetRangeRequest) returns (stream GetRangePage);
+}

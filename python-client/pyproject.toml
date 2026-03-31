@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fdb-gateway-client"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "grpcio>=1.60",
+    "grpcio-tools>=1.60",
+    "foundationdb>=7.1",   # for fdb.tuple used in Key.pack/unpack
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "testcontainers[compose]>=4.0",
+]
+docs = [
+    "sphinx>=7",
+    "furo>=2024.1.29",
+    "sphinx-autodoc-typehints>=2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["fdb_gateway*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.ruff]
+src = ["fdb_gateway"]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

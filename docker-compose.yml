@@ -1,0 +1,45 @@
+version: "3.9"
+
+volumes:
+  fdb-cluster:
+
+services:
+  fdb:
+    build:
+      context: docker/fdb
+    volumes:
+      - fdb-cluster:/etc/foundationdb
+    ports:
+      - "4500:4500"
+    healthcheck:
+      test: ["CMD", "fdbcli", "--exec", "status minimal"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
+
+  fdb-init:
+    build:
+      context: docker/fdb
+    volumes:
+      - fdb-cluster:/etc/foundationdb
+    command: /init-fdb.sh
+    depends_on:
+      fdb:
+        condition: service_healthy
+    restart: on-failure
+
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/gateway/Dockerfile
+    volumes:
+      - fdb-cluster:/etc/foundationdb:ro
+    ports:
+      - "50051:50051"
+    environment:
+      FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
+      RUST_LOG: info
+    depends_on:
+      fdb-init:
+        condition: service_completed_successfully

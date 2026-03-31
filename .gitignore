@@ -1,0 +1,42 @@
+# ── Rust ─────────────────────────────────────────────────────────────────────
+/target/
+Cargo.lock.bak
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+.env
+
+# Generated protobuf stubs (regenerate with scripts/generate_proto.sh)
+python-client/fdb_gateway/proto/fdb_gateway_pb2.py
+python-client/fdb_gateway/proto/fdb_gateway_pb2_grpc.py
+
+# Sphinx build output
+docs/_build/
+python-client/docs/_build/
+
+# ── Tools ────────────────────────────────────────────────────────────────────
+.python-version
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ── OS / editors ─────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

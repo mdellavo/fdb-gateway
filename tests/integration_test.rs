@@ -1,0 +1,562 @@
+/// Integration tests for the FDB Gateway server.
+///
+/// These tests spin up a real GatewayServer bound to a random OS port and
+/// communicate with it using the generated tonic client.  They require a
+/// running FoundationDB cluster reachable via FDB_CLUSTER_FILE (or the
+/// default `/etc/foundationdb/fdb.cluster`).
+///
+/// Run with:
+///   FDB_CLUSTER_FILE=/path/to/fdb.cluster cargo test --test integration_test
+use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
+use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
+use fdb_gateway::proto::*;
+use fdb_gateway::server::GatewayServer;
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+
+// ---- Test helpers ----
+
+/// Spawn a GatewayServer on a random OS port; return the bound address.
+async fn start_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to random port");
+    let addr = listener.local_addr().expect("get local addr").to_string();
+
+    // SAFETY: boot() is called once per process.  In tests, each integration
+    // test binary is its own process so this is safe.
+    let _network = unsafe { foundationdb::boot() };
+
+    let cluster_file = std::env::var("FDB_CLUSTER_FILE")
+        .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
+
+    let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
+    let svc = GatewayServer::new(db);
+
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(FdbGatewayServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server error");
+    });
+
+    addr
+}
+
+/// Connect a generated tonic client to the given address.
+async fn make_client(addr: &str) -> FdbGatewayClient<tonic::transport::Channel> {
+    FdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .expect("connect to gateway")
+}
+
+/// Return a key that is unique to this test run (uses a UUID prefix).
+fn test_key(suffix: &[u8]) -> Key {
+    let mut packed = uuid::Uuid::new_v4().as_bytes().to_vec();
+    packed.extend_from_slice(suffix);
+    Key { packed }
+}
+
+// ---- Tests ----
+
+#[tokio::test]
+async fn test_set_get_roundtrip() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let key = test_key(b"\x00");
+    let value = b"hello world".to_vec();
+
+    // Write in a transaction
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries: vec![KeyValue {
+            key: Some(key.clone()),
+            value: value.clone(),
+        }],
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    // Read in a new transaction
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let resp = c
+        .get(GetRequest {
+            transaction_id: txn_id2.clone(),
+            keys: vec![key.clone()],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(resp.results.len(), 1);
+    assert_eq!(resp.results[0].value, Some(value));
+}
+
+#[tokio::test]
+async fn test_missing_key_returns_none() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let key = test_key(b"\x01missing");
+
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let resp = c
+        .get(GetRequest {
+            transaction_id: txn_id.clone(),
+            keys: vec![key],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(resp.results.len(), 1);
+    assert_eq!(resp.results[0].value, None);
+}
+
+#[tokio::test]
+async fn test_rollback_discards_writes() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let key = test_key(b"\x02rollback");
+
+    // Write and then rollback
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries: vec![KeyValue {
+            key: Some(key.clone()),
+            value: b"should not persist".to_vec(),
+        }],
+    })
+    .await
+    .unwrap();
+    c.rollback(RollbackRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    // Verify key is absent
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let resp = c
+        .get(GetRequest {
+            transaction_id: txn_id2.clone(),
+            keys: vec![key],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(resp.results[0].value, None);
+}
+
+#[tokio::test]
+async fn test_delete() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let key = test_key(b"\x03delete");
+
+    // Write
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries: vec![KeyValue {
+            key: Some(key.clone()),
+            value: b"to delete".to_vec(),
+        }],
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    // Delete
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    c.delete(DeleteRequest {
+        transaction_id: txn_id2.clone(),
+        keys: vec![key.clone()],
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    // Verify gone
+    let txn_id3 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let resp = c
+        .get(GetRequest {
+            transaction_id: txn_id3.clone(),
+            keys: vec![key],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.commit(CommitRequest {
+        transaction_id: txn_id3,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(resp.results[0].value, None);
+}
+
+#[tokio::test]
+async fn test_get_range_streaming() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    // Use a UUID prefix so this test is isolated from others.
+    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+
+    // Write 50 keys: prefix + [i as u8]
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let entries: Vec<KeyValue> = (0u8..50)
+        .map(|i| {
+            let mut k = prefix.clone();
+            k.push(i);
+            KeyValue {
+                key: Some(Key { packed: k }),
+                value: vec![i],
+            }
+        })
+        .collect();
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries,
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    // Read with page_size=10 — should get 5 pages, 50 results total
+    let low = prefix.clone();
+    let mut high = prefix.clone();
+    high.push(0xFF);
+
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let mut stream = c
+        .get_range(GetRangeRequest {
+            transaction_id: txn_id2.clone(),
+            low: Some(Key { packed: low }),
+            high: Some(Key { packed: high }),
+            limit: 0,
+            descending: false,
+            page_size: 10,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let mut total = 0usize;
+    let mut page_count = 0usize;
+    while let Some(page) = stream.message().await.unwrap() {
+        assert!(!page.results.is_empty());
+        total += page.results.len();
+        page_count += 1;
+    }
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(total, 50, "expected 50 total results");
+    assert_eq!(page_count, 5, "expected 5 pages of 10");
+}
+
+#[tokio::test]
+async fn test_get_range_with_limit() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+
+    // Write 20 keys
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let entries: Vec<KeyValue> = (0u8..20)
+        .map(|i| {
+            let mut k = prefix.clone();
+            k.push(i);
+            KeyValue {
+                key: Some(Key { packed: k }),
+                value: vec![i],
+            }
+        })
+        .collect();
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries,
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    let low = prefix.clone();
+    let mut high = prefix.clone();
+    high.push(0xFF);
+
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let mut stream = c
+        .get_range(GetRangeRequest {
+            transaction_id: txn_id2.clone(),
+            low: Some(Key { packed: low }),
+            high: Some(Key { packed: high }),
+            limit: 5,
+            descending: false,
+            page_size: 100,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let mut total = 0usize;
+    while let Some(page) = stream.message().await.unwrap() {
+        total += page.results.len();
+    }
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(total, 5, "expected exactly 5 results with limit=5");
+}
+
+#[tokio::test]
+async fn test_get_range_descending() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+
+    // Write 10 keys
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let entries: Vec<KeyValue> = (0u8..10)
+        .map(|i| {
+            let mut k = prefix.clone();
+            k.push(i);
+            KeyValue {
+                key: Some(Key { packed: k }),
+                value: vec![i],
+            }
+        })
+        .collect();
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries,
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    let low = prefix.clone();
+    let mut high = prefix.clone();
+    high.push(0xFF);
+
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let mut stream = c
+        .get_range(GetRangeRequest {
+            transaction_id: txn_id2.clone(),
+            low: Some(Key { packed: low }),
+            high: Some(Key { packed: high }),
+            limit: 0,
+            descending: true,
+            page_size: 100,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let mut values: Vec<u8> = Vec::new();
+    while let Some(page) = stream.message().await.unwrap() {
+        for kv in page.results {
+            values.push(kv.value[0]);
+        }
+    }
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(values.len(), 10);
+    // Values should arrive in descending order (9, 8, 7, ..., 0)
+    let expected: Vec<u8> = (0u8..10).rev().collect();
+    assert_eq!(values, expected, "expected descending order");
+}
+
+#[tokio::test]
+async fn test_batch_get() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    let k1 = test_key(b"\x04a");
+    let k2 = test_key(b"\x04b");
+    let missing = test_key(b"\x04missing");
+
+    // Write k1 and k2
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries: vec![
+            KeyValue {
+                key: Some(k1.clone()),
+                value: b"v1".to_vec(),
+            },
+            KeyValue {
+                key: Some(k2.clone()),
+                value: b"v2".to_vec(),
+            },
+        ],
+    })
+    .await
+    .unwrap();
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+
+    // Batch get including a missing key
+    let txn_id2 = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+    let resp = c
+        .get(GetRequest {
+            transaction_id: txn_id2.clone(),
+            keys: vec![k1, k2, missing],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    c.commit(CommitRequest {
+        transaction_id: txn_id2,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(resp.results[0].value, Some(b"v1".to_vec()));
+    assert_eq!(resp.results[1].value, Some(b"v2".to_vec()));
+    assert_eq!(resp.results[2].value, None);
+}
