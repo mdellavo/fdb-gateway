@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,12 @@ class FdbGatewayClient:
     def __init__(self, address: str = "localhost:50051") -> None:
         self._channel = grpc.insecure_channel(address)
         self._stub = pb2_grpc.FdbGatewayStub(self._channel)
+
+    def ping(self) -> float:
+        """Send a ping and return round-trip latency in seconds."""
+        sent_at = time.perf_counter()
+        resp = self._stub.Ping(pb2.PingRequest(sent_at=sent_at))
+        return time.perf_counter() - resp.sent_at
 
     def start_transaction(self) -> Transaction:
         """Open a new server-side FDB transaction."""

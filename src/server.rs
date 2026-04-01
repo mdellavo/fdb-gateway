@@ -1,5 +1,6 @@
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Instant;
 
 use dashmap::DashMap;
 use foundationdb::options::StreamingMode;
@@ -9,10 +10,11 @@ use tokio::sync::Mutex;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
+use crate::metrics::Metrics;
 use crate::proto::{
     fdb_gateway_server::FdbGateway, BeginTransactionRequest, BeginTransactionResponse,
     CommitRequest, DeleteRequest, GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key,
-    KeyResult, KeyValue, RollbackRequest, SetRequest,
+    KeyResult, KeyValue, PingRequest, PingResponse, RollbackRequest, SetRequest,
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
@@ -22,13 +24,15 @@ type GetRangeResponseStream =
 pub struct GatewayServer {
     db: Database,
     pub transactions: Arc<DashMap<String, TxnEntry>>,
+    metrics: Arc<Metrics>,
 }
 
 impl GatewayServer {
-    pub fn new(db: Database) -> Self {
+    pub fn new(db: Database, metrics: Arc<Metrics>) -> Self {
         Self {
             db,
             transactions: Arc::new(DashMap::new()),
+            metrics,
         }
     }
 
@@ -44,118 +48,177 @@ impl GatewayServer {
 
 #[tonic::async_trait]
 impl FdbGateway for GatewayServer {
+    // ---- Ping ----
+
+    async fn ping(&self, request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
+        let start = Instant::now();
+        let sent_at = request.into_inner().sent_at;
+        self.metrics.record_rpc("ping", start, true);
+        Ok(Response::new(PingResponse { sent_at }))
+    }
+
     // ---- Transaction lifecycle ----
 
     async fn begin_transaction(
         &self,
         _: Request<BeginTransactionRequest>,
     ) -> Result<Response<BeginTransactionResponse>, Status> {
-        let trx = self
-            .db
-            .create_trx()
-            .map_err(|e| Status::internal(e.to_string()))?;
-        let id = uuid::Uuid::new_v4().to_string();
-        self.transactions
-            .insert(id.clone(), Arc::new(Mutex::new(Some(trx))));
-        Ok(Response::new(BeginTransactionResponse {
-            transaction_id: id,
-        }))
+        let start = Instant::now();
+        let result = (async {
+            let trx = self.db.create_trx().map_err(|e| {
+                self.metrics
+                    .fdb_errors
+                    .with_label_values(&["begin_transaction"])
+                    .inc();
+                Status::internal(e.to_string())
+            })?;
+            let id = uuid::Uuid::new_v4().to_string();
+            self.transactions
+                .insert(id.clone(), Arc::new(Mutex::new(Some(trx))));
+            self.metrics.active_transactions.inc();
+            Ok(Response::new(BeginTransactionResponse {
+                transaction_id: id,
+            }))
+        })
+        .await;
+        self.metrics
+            .record_rpc("begin_transaction", start, result.is_ok());
+        result
     }
 
     async fn commit(&self, request: Request<CommitRequest>) -> Result<Response<()>, Status> {
+        let start = Instant::now();
         let id = request.into_inner().transaction_id;
-        let (_, entry) = self
-            .transactions
-            .remove(&id)
-            .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))?;
-        let trx = entry
-            .lock()
-            .await
-            .take()
-            .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
-        trx.commit()
-            .await
-            .map_err(|e| Status::internal(e.to_string()))?;
-        Ok(Response::new(()))
+        let result = (async {
+            let (_, entry) = self
+                .transactions
+                .remove(&id)
+                .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))?;
+            let trx = entry
+                .lock()
+                .await
+                .take()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+            trx.commit().await.map_err(|e| {
+                self.metrics.fdb_errors.with_label_values(&["commit"]).inc();
+                Status::internal(e.to_string())
+            })?;
+            self.metrics.active_transactions.dec();
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics.record_rpc("commit", start, result.is_ok());
+        result
     }
 
     async fn rollback(&self, request: Request<RollbackRequest>) -> Result<Response<()>, Status> {
+        let start = Instant::now();
         let id = request.into_inner().transaction_id;
-        // Dropping the transaction aborts it in FDB automatically.
-        self.transactions
+        let result = self
+            .transactions
             .remove(&id)
-            .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))?;
-        Ok(Response::new(()))
+            .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))
+            .map(|_| {
+                // Dropping the transaction aborts it in FDB automatically.
+                self.metrics.active_transactions.dec();
+                Response::new(())
+            });
+        self.metrics.record_rpc("rollback", start, result.is_ok());
+        result
     }
 
     // ---- Data operations ----
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
+        let start = Instant::now();
         let req = request.into_inner();
-        let entry = self.get_entry(&req.transaction_id)?;
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
 
-        // Hold the lock while creating AND awaiting the read futures.
-        // foundationdb::Transaction is Sync, so &Transaction is Send, and the
-        // futures produced by get() are Send. Holding the tokio Mutex across
-        // .await is intentional — it serializes concurrent calls on the same
-        // transaction, matching FDB's own serialization semantics.
-        let results = {
+            // Hold the lock while creating AND awaiting the read futures.
+            // foundationdb::Transaction is Sync, so &Transaction is Send, and the
+            // futures produced by get() are Send. Holding the tokio Mutex across
+            // .await is intentional — it serializes concurrent calls on the same
+            // transaction, matching FDB's own serialization semantics.
+            let results = {
+                let guard = entry.lock().await;
+                let trx = guard
+                    .as_ref()
+                    .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+
+                let futs: Vec<_> = req.keys.iter().map(|k| trx.get(&k.packed, false)).collect();
+                let raw = future::join_all(futs).await;
+
+                raw.into_iter()
+                    .zip(req.keys.iter())
+                    .map(|(res, orig_key)| {
+                        let val = res.map_err(|e| {
+                            self.metrics.fdb_errors.with_label_values(&["get"]).inc();
+                            Status::internal(e.to_string())
+                        })?;
+                        Ok(KeyResult {
+                            key: Some(orig_key.clone()),
+                            value: val.map(|v| v.to_vec()),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Status>>()?
+            };
+
+            self.metrics.keys_read.inc_by(results.len() as f64);
+            Ok(Response::new(GetResponse { results }))
+        })
+        .await;
+        self.metrics.record_rpc("get", start, result.is_ok());
+        result
+    }
+
+    async fn set(&self, request: Request<SetRequest>) -> Result<Response<()>, Status> {
+        let start = Instant::now();
+        let req = request.into_inner();
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
+
             let guard = entry.lock().await;
             let trx = guard
                 .as_ref()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
-            let futs: Vec<_> = req.keys.iter().map(|k| trx.get(&k.packed, false)).collect();
-            let raw = future::join_all(futs).await;
-
-            raw.into_iter()
-                .zip(req.keys.iter())
-                .map(|(res, orig_key)| {
-                    let val = res.map_err(|e| Status::internal(e.to_string()))?;
-                    Ok(KeyResult {
-                        key: Some(orig_key.clone()),
-                        value: val.map(|v| v.to_vec()),
-                    })
-                })
-                .collect::<Result<Vec<_>, Status>>()?
-        };
-
-        Ok(Response::new(GetResponse { results }))
-    }
-
-    async fn set(&self, request: Request<SetRequest>) -> Result<Response<()>, Status> {
-        let req = request.into_inner();
-        let entry = self.get_entry(&req.transaction_id)?;
-
-        let guard = entry.lock().await;
-        let trx = guard
-            .as_ref()
-            .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
-
-        for kv in &req.entries {
-            let k = kv
-                .key
-                .as_ref()
-                .ok_or_else(|| Status::invalid_argument("missing key in entry"))?;
-            trx.set(&k.packed, &kv.value);
-        }
-        // set() is synchronous — guard drops here without any .await
-        Ok(Response::new(()))
+            for kv in &req.entries {
+                let k = kv
+                    .key
+                    .as_ref()
+                    .ok_or_else(|| Status::invalid_argument("missing key in entry"))?;
+                trx.set(&k.packed, &kv.value);
+            }
+            // set() is synchronous — guard drops here without any .await
+            self.metrics.keys_written.inc_by(req.entries.len() as f64);
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics.record_rpc("set", start, result.is_ok());
+        result
     }
 
     async fn delete(&self, request: Request<DeleteRequest>) -> Result<Response<()>, Status> {
+        let start = Instant::now();
         let req = request.into_inner();
-        let entry = self.get_entry(&req.transaction_id)?;
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
 
-        let guard = entry.lock().await;
-        let trx = guard
-            .as_ref()
-            .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+            let guard = entry.lock().await;
+            let trx = guard
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
-        for k in &req.keys {
-            trx.clear(&k.packed);
-        }
-        Ok(Response::new(()))
+            for k in &req.keys {
+                trx.clear(&k.packed);
+            }
+            self.metrics.keys_deleted.inc_by(req.keys.len() as f64);
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics.record_rpc("delete", start, result.is_ok());
+        result
     }
 
     // ---- Server-streaming get_range ----
@@ -166,19 +229,25 @@ impl FdbGateway for GatewayServer {
         &self,
         request: Request<GetRangeRequest>,
     ) -> Result<Response<Self::GetRangeStream>, Status> {
+        let start = Instant::now();
         let req = request.into_inner();
-        let entry = self.get_entry(&req.transaction_id)?;
+
+        let entry = self
+            .get_entry(&req.transaction_id)
+            .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?;
 
         let low = req
             .low
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("missing low key"))?
+            .ok_or_else(|| Status::invalid_argument("missing low key"))
+            .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?
             .packed
             .clone();
         let high = req
             .high
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("missing high key"))?
+            .ok_or_else(|| Status::invalid_argument("missing high key"))
+            .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?
             .packed
             .clone();
 
@@ -193,11 +262,13 @@ impl FdbGateway for GatewayServer {
             None
         };
         let descending = req.descending;
+        let metrics = Arc::clone(&self.metrics);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetRangePage, Status>>(4);
 
         tokio::spawn(async move {
             let mut total_fetched: usize = 0;
+            let mut ok = true;
             // For ascending: advance low boundary after each page.
             // For descending: advance high boundary downward after each page.
             let mut current_low = low;
@@ -224,7 +295,8 @@ impl FdbGateway for GatewayServer {
                             let _ = tx
                                 .send(Err(Status::failed_precondition("transaction consumed")))
                                 .await;
-                            return;
+                            ok = false;
+                            break;
                         }
                     };
 
@@ -238,8 +310,10 @@ impl FdbGateway for GatewayServer {
                     match trx.get_range(&opt, 1, false).await {
                         Ok(v) => v,
                         Err(e) => {
+                            metrics.fdb_errors.with_label_values(&["get_range"]).inc();
                             let _ = tx.send(Err(Status::internal(e.to_string()))).await;
-                            return;
+                            ok = false;
+                            break;
                         }
                     }
                     // guard and opt drop here; kvs is returned as an owned value
@@ -263,7 +337,7 @@ impl FdbGateway for GatewayServer {
                     current_low = next_low;
                 }
 
-                let results = kvs
+                let results: Vec<KeyValue> = kvs
                     .iter()
                     .map(|kv| KeyValue {
                         key: Some(Key {
@@ -273,6 +347,9 @@ impl FdbGateway for GatewayServer {
                     })
                     .collect();
 
+                metrics.range_results.inc_by(results.len() as f64);
+                metrics.range_pages.inc();
+
                 if tx.send(Ok(GetRangePage { results })).await.is_err() {
                     break; // client disconnected
                 }
@@ -281,6 +358,8 @@ impl FdbGateway for GatewayServer {
                     break; // fewer results than requested — last page
                 }
             }
+
+            metrics.record_rpc("get_range", start, ok);
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))

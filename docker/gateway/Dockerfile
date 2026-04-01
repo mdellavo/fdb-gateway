@@ -18,12 +18,14 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY build.rs ./
 COPY proto/ proto/
-RUN mkdir -p src && echo "pub fn _dummy() {}" > src/lib.rs \
+RUN mkdir -p src/bin \
+    && echo "pub fn _dummy() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
+    && echo "fn main() {}" > src/bin/status_exporter.rs \
     && cargo build --release 2>/dev/null; rm -rf src
 
 COPY src/ src/
-RUN cargo build --release
+RUN find src -name "*.rs" -exec touch {} \; && cargo build --release
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim
@@ -41,5 +43,5 @@ ENV FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster
 ENV LISTEN_ADDR=0.0.0.0:50051
 ENV RUST_LOG=info
 
-EXPOSE 50051
+EXPOSE 50051 9090
 CMD ["fdb-gateway"]

@@ -7,14 +7,35 @@
 ///
 /// Run with:
 ///   FDB_CLUSTER_FILE=/path/to/fdb.cluster cargo test --test integration_test
+use std::sync::Arc;
+
+use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::proto::*;
 use fdb_gateway::server::GatewayServer;
+use prometheus::Registry;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 
 // ---- Test helpers ----
+
+use std::sync::Once;
+
+static FDB_INIT: Once = Once::new();
+
+/// Boot the FDB network exactly once for this test process.
+///
+/// `foundationdb::boot()` panics if called more than once.  Tests run in
+/// parallel, so we guard with `Once` and `mem::forget` the handle so the
+/// network stays live for the entire process lifetime.
+fn init_fdb() {
+    FDB_INIT.call_once(|| {
+        // SAFETY: called exactly once per process, before any FDB operations.
+        let net = unsafe { foundationdb::boot() };
+        std::mem::forget(net);
+    });
+}
 
 /// Spawn a GatewayServer on a random OS port; return the bound address.
 async fn start_server() -> String {
@@ -23,15 +44,14 @@ async fn start_server() -> String {
         .expect("bind to random port");
     let addr = listener.local_addr().expect("get local addr").to_string();
 
-    // SAFETY: boot() is called once per process.  In tests, each integration
-    // test binary is its own process so this is safe.
-    let _network = unsafe { foundationdb::boot() };
+    init_fdb();
 
     let cluster_file = std::env::var("FDB_CLUSTER_FILE")
         .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
 
     let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
-    let svc = GatewayServer::new(db);
+    let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
+    let svc = GatewayServer::new(db, metrics);
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()

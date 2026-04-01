@@ -25,6 +25,11 @@ message BeginTransactionResponse { string transaction_id = 1; }
 message CommitRequest            { string transaction_id = 1; }
 message RollbackRequest          { string transaction_id = 1; }
 
+// --- Ping ---
+
+message PingRequest  { double sent_at = 1; } // client perf_counter() value in seconds
+message PingResponse { double sent_at = 1; } // echoed from request
+
 // --- Data operations ---
 
 message GetRequest {
@@ -57,6 +62,8 @@ message GetRangePage {
 }
 
 service FdbGateway {
+  rpc Ping (PingRequest) returns (PingResponse);
+
   rpc BeginTransaction (BeginTransactionRequest) returns (BeginTransactionResponse);
   rpc Commit           (CommitRequest)           returns (google.protobuf.Empty);
   rpc Rollback         (RollbackRequest)         returns (google.protobuf.Empty);

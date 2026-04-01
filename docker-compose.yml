@@ -2,6 +2,7 @@ version: "3.9"
 
 volumes:
   fdb-cluster:
+  grafana-data:
 
 services:
   fdb:
@@ -11,23 +12,67 @@ services:
       - fdb-cluster:/etc/foundationdb
     ports:
       - "4500:4500"
+    environment:
+      FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
     healthcheck:
-      test: ["CMD", "fdbcli", "--exec", "status minimal"]
+      test: ["CMD-SHELL", "nc -z localhost 4500"]
       interval: 5s
-      timeout: 10s
+      timeout: 5s
       retries: 12
-      start_period: 10s
+      start_period: 5s
 
   fdb-init:
     build:
       context: docker/fdb
+    entrypoint: /init-fdb.sh
     volumes:
       - fdb-cluster:/etc/foundationdb
-    command: /init-fdb.sh
+    environment:
+      FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
     depends_on:
       fdb:
         condition: service_healthy
     restart: on-failure
+
+  status-exporter:
+    build:
+      context: .
+      dockerfile: docker/status-exporter/Dockerfile
+    volumes:
+      - fdb-cluster:/etc/foundationdb:ro
+    ports:
+      - "9091:9091"
+    environment:
+      FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
+      SCRAPE_INTERVAL_SECS: "15"
+      RUST_LOG: info
+    depends_on:
+      fdb-init:
+        condition: service_completed_successfully
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9092:9090"
+    depends_on:
+      - gateway
+      - status-exporter
+
+  grafana:
+    image: grafana/grafana:10.4.2
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    depends_on:
+      - prometheus
 
   gateway:
     build:
@@ -37,9 +82,24 @@ services:
       - fdb-cluster:/etc/foundationdb:ro
     ports:
       - "50051:50051"
+      - "9090:9090"
     environment:
       FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
       RUST_LOG: info
     depends_on:
       fdb-init:
         condition: service_completed_successfully
+
+  rust-test:
+    build:
+      context: .
+      dockerfile: docker/rust-test/Dockerfile
+    volumes:
+      - fdb-cluster:/etc/foundationdb:ro
+    environment:
+      FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
+      RUST_LOG: info
+    depends_on:
+      fdb-init:
+        condition: service_completed_successfully
+    profiles: ["test"]

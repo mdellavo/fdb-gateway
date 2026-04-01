@@ -36,14 +36,17 @@ Hooks are defined in `.pre-commit-config.yaml`. Ruff config lives in `python-cli
 
 ## Testing
 
-**Rust integration tests** — require a running FDB cluster:
+**Rust integration tests** — must run inside Docker because the FDB coordinator
+advertises its internal Docker IP, which is not reachable from the macOS host:
 ```bash
-# Start FDB first
-docker-compose up fdb fdb-init -d
+# Build the test image (first time or after source changes)
+docker compose build rust-test
 
-FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster cargo test
+# Run all integration tests (starts FDB if not already running)
+docker compose --profile test run --rm rust-test
+
 # Run a single test
-cargo test test_set_get_roundtrip
+docker compose --profile test run --rm rust-test cargo test --test integration_test test_set_get_roundtrip
 ```
 
 **Python e2e tests** — testcontainers spins up the full stack automatically (images must be pre-built):
@@ -100,4 +103,14 @@ python-client/fdb_gateway/
 |---|---|---|
 | `FDB_CLUSTER_FILE` | `/etc/foundationdb/fdb.cluster` | FDB cluster file path |
 | `LISTEN_ADDR` | `0.0.0.0:50051` | gRPC listen address |
+| `METRICS_ADDR` | `0.0.0.0:9090` | Prometheus `/metrics` HTTP listen address |
+| `RUST_LOG` | `info` | Log level filter |
+
+### Environment Variables (fdb-status-exporter binary)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FDB_CLUSTER_FILE` | `/etc/foundationdb/fdb.cluster` | FDB cluster file path |
+| `METRICS_ADDR` | `0.0.0.0:9091` | Prometheus `/metrics` HTTP listen address |
+| `SCRAPE_INTERVAL_SECS` | `15` | Seconds between status JSON polls |
 | `RUST_LOG` | `info` | Log level filter |

@@ -1,0 +1,97 @@
+use std::time::Instant;
+
+use prometheus::{Counter, CounterVec, Gauge, HistogramOpts, HistogramVec, Opts, Registry};
+
+pub struct Metrics {
+    /// gRPC method latency, labelled by `method` and `status` ("ok" | "error").
+    pub rpc_duration: HistogramVec,
+    /// Number of server-side transactions currently open.
+    pub active_transactions: Gauge,
+    /// FoundationDB errors (not client validation errors), labelled by `method`.
+    pub fdb_errors: CounterVec,
+    /// Total keys returned by Get calls.
+    pub keys_read: Counter,
+    /// Total key-value pairs written by Set calls.
+    pub keys_written: Counter,
+    /// Total keys cleared by Delete calls.
+    pub keys_deleted: Counter,
+    /// Total stream pages sent by GetRange.
+    pub range_pages: Counter,
+    /// Total key-value pairs yielded across all GetRange pages.
+    pub range_results: Counter,
+}
+
+impl Metrics {
+    pub fn new(registry: &Registry) -> Result<Self, prometheus::Error> {
+        let rpc_duration = HistogramVec::new(
+            HistogramOpts::new("fdb_gateway_rpc_duration_seconds", "gRPC method latency").buckets(
+                vec![0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0],
+            ),
+            &["method", "status"],
+        )?;
+        registry.register(Box::new(rpc_duration.clone()))?;
+
+        let active_transactions = Gauge::with_opts(Opts::new(
+            "fdb_gateway_active_transactions",
+            "Number of open server-side transactions",
+        ))?;
+        registry.register(Box::new(active_transactions.clone()))?;
+
+        let fdb_errors = CounterVec::new(
+            Opts::new(
+                "fdb_gateway_fdb_errors_total",
+                "FoundationDB errors by method",
+            ),
+            &["method"],
+        )?;
+        registry.register(Box::new(fdb_errors.clone()))?;
+
+        let keys_read = Counter::with_opts(Opts::new(
+            "fdb_gateway_keys_read_total",
+            "Total keys fetched via Get",
+        ))?;
+        registry.register(Box::new(keys_read.clone()))?;
+
+        let keys_written = Counter::with_opts(Opts::new(
+            "fdb_gateway_keys_written_total",
+            "Total key-value pairs written via Set",
+        ))?;
+        registry.register(Box::new(keys_written.clone()))?;
+
+        let keys_deleted = Counter::with_opts(Opts::new(
+            "fdb_gateway_keys_deleted_total",
+            "Total keys deleted via Delete",
+        ))?;
+        registry.register(Box::new(keys_deleted.clone()))?;
+
+        let range_pages = Counter::with_opts(Opts::new(
+            "fdb_gateway_range_pages_total",
+            "Total stream pages sent by GetRange",
+        ))?;
+        registry.register(Box::new(range_pages.clone()))?;
+
+        let range_results = Counter::with_opts(Opts::new(
+            "fdb_gateway_range_results_total",
+            "Total key-value pairs yielded by GetRange",
+        ))?;
+        registry.register(Box::new(range_results.clone()))?;
+
+        Ok(Self {
+            rpc_duration,
+            active_transactions,
+            fdb_errors,
+            keys_read,
+            keys_written,
+            keys_deleted,
+            range_pages,
+            range_results,
+        })
+    }
+
+    /// Record RPC duration. Called at the end of every handler (or spawned task for streaming).
+    pub fn record_rpc(&self, method: &str, start: Instant, ok: bool) {
+        self.rpc_duration
+            .with_label_values(&[method, if ok { "ok" } else { "error" }])
+            .observe(start.elapsed().as_secs_f64());
+    }
+}
