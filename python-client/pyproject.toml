@@ -10,6 +10,7 @@ dependencies = [
     "grpcio>=1.60",
     "grpcio-tools>=1.60",
     "foundationdb>=7.1",   # for fdb.tuple used in Key.pack/unpack
+    "tqdm>=4.60",
 ]
 
 [project.optional-dependencies]
