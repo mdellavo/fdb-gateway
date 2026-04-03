@@ -25,12 +25,15 @@ async def worker(
     client: AsyncFdbGatewayClient,
     duration_secs: float,
     batch_size: int,
+    value_size: int,
     out: dict,
     progress: tqdm,
 ) -> None:
     deadline = time.monotonic() + duration_secs
     while time.monotonic() < deadline:
-        entries = [(Key([str(uuid.uuid4())]), Value(os.urandom(1024))) for _ in range(batch_size)]
+        entries = [
+            (Key([str(uuid.uuid4())]), Value(os.urandom(value_size))) for _ in range(batch_size)
+        ]
         t0 = time.perf_counter()
         try:
             async with await client.start_transaction() as tr:
@@ -67,12 +70,16 @@ async def main() -> None:
     parser.add_argument(
         "--batch-size", type=int, default=10, help="Key-value pairs per transaction (default: 10)"
     )
+    parser.add_argument(
+        "--value-size", type=int, default=1024, help="Value size in bytes (default: 1024)"
+    )
     args = parser.parse_args()
 
     results = [{"ops": 0, "latencies": [], "errors": 0} for _ in range(args.workers)]
 
     print(
-        f"Starting benchmark: {args.workers} workers × {args.duration}s × batch={args.batch_size}"
+        f"Starting benchmark: {args.workers} workers × {args.duration}s"
+        f" × batch={args.batch_size} × value={args.value_size}B"
     )
     print(f"Gateway: {args.address}\n")
 
@@ -83,7 +90,14 @@ async def main() -> None:
         ) as progress:
             await asyncio.gather(
                 *[
-                    worker(client, args.duration, args.batch_size, results[i], progress)
+                    worker(
+                        client,
+                        args.duration,
+                        args.batch_size,
+                        args.value_size,
+                        results[i],
+                        progress,
+                    )
                     for i in range(args.workers)
                 ]
             )
@@ -100,6 +114,7 @@ async def main() -> None:
     print(f"{'Workers:':<16} {args.workers}")
     print(f"{'Duration:':<16} {elapsed:.1f} s")
     print(f"{'Batch size:':<16} {args.batch_size}")
+    print(f"{'Value size:':<16} {args.value_size} B")
     print()
     print(f"{'Total writes:':<16} {total_ops:,}")
     print(f"{'Throughput:':<16} {throughput:,.0f} writes/s")
