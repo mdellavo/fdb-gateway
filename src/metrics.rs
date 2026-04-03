@@ -19,6 +19,10 @@ pub struct Metrics {
     pub range_pages: Counter,
     /// Total key-value pairs yielded across all GetRange pages.
     pub range_results: Counter,
+    /// Write operations counted by 2-byte key-prefix bucket (first two bytes of
+    /// the FDB-tuple-packed key as lowercase hex, e.g. `"0248"`).  Used to
+    /// identify hot key ranges / shards in the heatmap dashboard panel.
+    pub key_writes: CounterVec,
 }
 
 impl Metrics {
@@ -76,6 +80,15 @@ impl Metrics {
         ))?;
         registry.register(Box::new(range_results.clone()))?;
 
+        let key_writes = CounterVec::new(
+            Opts::new(
+                "fdb_gateway_key_writes_total",
+                "Write operations by 2-byte key-prefix bucket",
+            ),
+            &["bucket"],
+        )?;
+        registry.register(Box::new(key_writes.clone()))?;
+
         Ok(Self {
             rpc_duration,
             active_transactions,
@@ -85,6 +98,7 @@ impl Metrics {
             keys_deleted,
             range_pages,
             range_results,
+            key_writes,
         })
     }
 

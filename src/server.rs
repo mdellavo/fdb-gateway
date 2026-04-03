@@ -21,6 +21,17 @@ type TxnEntry = Arc<Mutex<Option<Transaction>>>;
 type GetRangeResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<GetRangePage, Status>> + Send>>;
 
+/// Returns the first two bytes of a FDB tuple-packed key as a lowercase hex
+/// string (e.g. `"0248"`), used as the `bucket` label on
+/// `fdb_gateway_key_writes_total` to approximate the key-range / shard.
+fn key_bucket(packed: &[u8]) -> String {
+    match packed.len() {
+        0 => "--".to_string(),
+        1 => format!("{:02x}--", packed[0]),
+        _ => format!("{:02x}{:02x}", packed[0], packed[1]),
+    }
+}
+
 pub struct GatewayServer {
     db: Database,
     pub transactions: Arc<DashMap<String, TxnEntry>>,
@@ -189,6 +200,8 @@ impl FdbGateway for GatewayServer {
                     .as_ref()
                     .ok_or_else(|| Status::invalid_argument("missing key in entry"))?;
                 trx.set(&k.packed, &kv.value);
+                let bucket = key_bucket(&k.packed);
+                self.metrics.key_writes.with_label_values(&[&bucket]).inc();
             }
             // set() is synchronous — guard drops here without any .await
             self.metrics.keys_written.inc_by(req.entries.len() as f64);

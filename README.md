@@ -132,13 +132,40 @@ cd python-client && bash scripts/generate_proto.sh
 
 Stubs are committed to `python-client/fdb_gateway/proto/` — only regenerate after changing `proto/fdb_gateway.proto`.
 
-## Testing
+## fdbcli
 
-**Rust integration tests** — require a running FDB cluster:
+Connect to the FDB cluster running inside the compose stack:
 
 ```bash
-docker-compose up fdb fdb-init -d
-FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster cargo test
+docker compose exec fdb fdbcli
+```
+
+Common commands inside `fdbcli`:
+
+```
+status                  # cluster health and configuration
+status json             # full status as JSON
+writemode on            # enable writes in fdbcli
+set mykey myvalue       # write a key
+get mykey               # read a key
+getrange "" \xff        # scan all keys
+clear mykey             # delete a key
+exit
+```
+
+## Testing
+
+**Rust integration tests** — run inside Docker (FDB advertises its internal Docker IP, which is not reachable from the macOS host):
+
+```bash
+# Build the test image (first time or after source changes)
+docker compose build rust-test
+
+# Run all integration tests
+docker compose --profile test run --rm rust-test
+
+# Run a single test
+docker compose --profile test run --rm rust-test cargo test --test integration_test test_set_get_roundtrip
 ```
 
 **Python e2e tests** — testcontainers spins up the full stack automatically:
@@ -149,7 +176,7 @@ pip install -e ".[test]"
 pytest tests/ -v
 ```
 
-Requires `docker-compose build` before the first run.
+Requires `docker compose build` before the first run.
 
 ## Requirements
 
