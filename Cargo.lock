@@ -291,6 +291,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdb-gateway-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fdb-gateway",
+ "foundationdb",
+ "futures",
+ "prometheus",
+ "prost",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "uuid",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,145 @@
+use std::future::Future;
+use std::time::Duration;
+use std::time::Instant;
+
+use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+
+use crate::async_transaction::AsyncTransaction;
+use crate::error::{Error, Result};
+use crate::interceptor::{BearerInterceptor, Stub};
+use crate::proto::fdb_gateway_client::FdbGatewayClient as ProtoClient;
+use crate::proto::{BeginTransactionRequest, PingRequest};
+
+/// Async gRPC client for fdb-gateway.
+///
+/// `AsyncFdbGatewayClient` is cheaply cloneable — all clones share the same
+/// underlying connection pool.
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn example() -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value, RangeOptions};
+///
+/// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+///
+/// // Simple read-write transaction
+/// let mut tr = client.begin().await?;
+/// tr.set(&[(Key::from("hello"), Value::from("world"))]).await?;
+/// tr.commit().await?;
+///
+/// // Retry automatically on FDB conflict
+/// client.transactional(|mut tr| async move {
+///     tr.set(&[(Key::from("counter"), Value::from(&[1u8][..]))]).await?;
+///     tr.commit().await
+/// }).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct AsyncFdbGatewayClient {
+    stub: Stub,
+    /// Kept so `with_token` can rebuild the stub from the raw channel.
+    channel: Channel,
+}
+
+impl AsyncFdbGatewayClient {
+    /// Connect to the gateway over plaintext HTTP/2.
+    ///
+    /// `addr` should be a URI such as `"http://localhost:50051"`.
+    pub async fn connect(addr: impl Into<String>) -> Result<Self> {
+        let channel = Channel::from_shared(addr.into())
+            .map_err(|e| Error::InvalidUri(e.to_string()))?
+            .connect()
+            .await?;
+        Ok(Self::from_channel(channel, None))
+    }
+
+    /// Connect to the gateway with TLS, trusting `ca_cert_pem` as the root CA.
+    ///
+    /// `ca_cert_pem` is the PEM-encoded CA certificate (e.g. from
+    /// `scripts/gen-dev-certs.sh`). `addr` should use `https://`.
+    pub async fn connect_tls(addr: impl Into<String>, ca_cert_pem: &[u8]) -> Result<Self> {
+        let tls = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca_cert_pem));
+        let channel = Channel::from_shared(addr.into())
+            .map_err(|e| Error::InvalidUri(e.to_string()))?
+            .tls_config(tls)?
+            .connect()
+            .await?;
+        Ok(Self::from_channel(channel, None))
+    }
+
+    /// Attach a JWT bearer token sent as `Authorization: Bearer <token>` on
+    /// every call. Returns `self` for builder-style chaining.
+    pub fn with_token(self, token: impl Into<String>) -> Self {
+        Self::from_channel(self.channel, Some(token.into()))
+    }
+
+    fn from_channel(channel: Channel, token: Option<String>) -> Self {
+        let stub = ProtoClient::with_interceptor(channel.clone(), BearerInterceptor(token));
+        Self { stub, channel }
+    }
+
+    /// Measure round-trip latency to the gateway.
+    pub async fn ping(&self) -> Result<Duration> {
+        let sent_at = Instant::now();
+        self.stub
+            .clone()
+            .ping(PingRequest {
+                sent_at: sent_at.elapsed().as_secs_f64(),
+            })
+            .await?;
+        Ok(sent_at.elapsed())
+    }
+
+    /// Open a new server-side FDB transaction.
+    pub async fn begin(&self) -> Result<AsyncTransaction> {
+        let resp = self
+            .stub
+            .clone()
+            .begin_transaction(BeginTransactionRequest {})
+            .await?
+            .into_inner();
+        Ok(AsyncTransaction::new(
+            self.stub.clone(),
+            resp.transaction_id,
+        ))
+    }
+
+    /// Execute `f` inside a transaction, committing on success and retrying
+    /// automatically when FDB reports a conflict (`ABORTED` status).
+    ///
+    /// The closure receives an [`AsyncTransaction`] and is responsible for
+    /// calling [`AsyncTransaction::commit`] before returning `Ok`. On
+    /// `ABORTED` the whole closure is re-executed with a fresh transaction.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example(client: fdb_gateway_client::AsyncFdbGatewayClient) -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{Key, Value};
+    ///
+    /// client.transactional(|mut tr| async move {
+    ///     tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
+    ///     tr.commit().await
+    /// }).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn transactional<F, Fut, T>(&self, f: F) -> Result<T>
+    where
+        F: Fn(AsyncTransaction) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        loop {
+            let tr = self.begin().await?;
+            match f(tr).await {
+                Ok(val) => return Ok(val),
+                Err(Error::Status(ref s)) if s.code() == tonic::Code::Aborted => {
+                    // FDB conflict — retry with a new transaction.
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}

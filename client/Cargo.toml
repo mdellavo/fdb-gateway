@@ -1,0 +1,28 @@
+[package]
+name = "fdb-gateway-client"
+version = "0.1.0"
+edition = "2021"
+description = "Rust client library for the fdb-gateway gRPC service (sync + async)"
+
+[dependencies]
+tonic       = { version = "0.12", features = ["transport", "tls"] }
+prost       = "0.13"
+tokio       = { version = "1", features = ["rt", "rt-multi-thread"] }
+bytes       = "1"
+futures     = "0.3"
+tokio-stream = "0.1"
+thiserror   = "2"
+
+[dev-dependencies]
+tokio        = { version = "1", features = ["full"] }
+fdb-gateway  = { path = ".." }
+foundationdb = { version = "0.9", features = ["fdb-7_3"] }
+prometheus   = "0.13"
+tokio-stream = "0.1"
+uuid         = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[lints.clippy]
+result_large_err = "allow"

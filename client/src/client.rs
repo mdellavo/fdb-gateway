@@ -1,0 +1,121 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::runtime::Runtime;
+
+use crate::async_client::AsyncFdbGatewayClient;
+use crate::error::{Error, Result};
+use crate::transaction::Transaction;
+
+/// Synchronous gRPC client for fdb-gateway.
+///
+/// Each method blocks the calling thread. Internally this wraps
+/// [`AsyncFdbGatewayClient`] with a dedicated single-thread Tokio runtime.
+///
+/// **Do not call from within an async context.** Use
+/// [`tokio::task::spawn_blocking`] if you need to bridge async and sync code,
+/// or use [`AsyncFdbGatewayClient`] directly.
+///
+/// # Example
+///
+/// ```no_run
+/// use fdb_gateway_client::{FdbGatewayClient, Key, Value};
+///
+/// let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
+///
+/// let mut tr = client.begin().unwrap();
+/// tr.set(&[(Key::from("hello"), Value::from("world"))]).unwrap();
+/// tr.commit().unwrap();
+///
+/// let mut tr = client.begin().unwrap();
+/// let vals = tr.get(&[Key::from("hello")]).unwrap();
+/// tr.commit().unwrap();
+/// assert_eq!(vals[0], Some(Value::from("world")));
+/// ```
+pub struct FdbGatewayClient {
+    inner: AsyncFdbGatewayClient,
+    rt: Arc<Runtime>,
+}
+
+impl FdbGatewayClient {
+    /// Connect to the gateway over plaintext HTTP/2.
+    pub fn connect(addr: impl Into<String>) -> Result<Self> {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime"),
+        );
+        let inner = rt.block_on(AsyncFdbGatewayClient::connect(addr))?;
+        Ok(Self { inner, rt })
+    }
+
+    /// Connect to the gateway with TLS, trusting `ca_cert_pem` as the root CA.
+    pub fn connect_tls(addr: impl Into<String>, ca_cert_pem: &[u8]) -> Result<Self> {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build tokio runtime"),
+        );
+        let inner = rt.block_on(AsyncFdbGatewayClient::connect_tls(addr, ca_cert_pem))?;
+        Ok(Self { inner, rt })
+    }
+
+    /// Attach a JWT bearer token. Returns `self` for builder-style chaining.
+    pub fn with_token(self, token: impl Into<String>) -> Self {
+        Self {
+            inner: self.inner.with_token(token),
+            rt: self.rt,
+        }
+    }
+
+    /// Measure round-trip latency to the gateway.
+    pub fn ping(&self) -> Result<Duration> {
+        self.rt.block_on(self.inner.ping())
+    }
+
+    /// Open a new server-side FDB transaction.
+    pub fn begin(&self) -> Result<Transaction> {
+        let tr = self.rt.block_on(self.inner.begin())?;
+        Ok(Transaction {
+            inner: tr,
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Execute `f` inside a transaction, retrying automatically on FDB
+    /// conflicts (`ABORTED` status).
+    ///
+    /// The closure receives a [`Transaction`] and is responsible for calling
+    /// [`Transaction::commit`] before returning `Ok`.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # fn example(client: fdb_gateway_client::FdbGatewayClient) -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{Key, Value};
+    ///
+    /// client.transactional(|mut tr| {
+    ///     tr.set(&[(Key::from("k"), Value::from("v"))])?;
+    ///     tr.commit()
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn transactional<F, T>(&self, f: F) -> Result<T>
+    where
+        F: Fn(Transaction) -> Result<T>,
+    {
+        loop {
+            let tr = self.begin()?;
+            match f(tr) {
+                Ok(val) => return Ok(val),
+                Err(Error::Status(ref s)) if s.code() == tonic::Code::Aborted => {
+                    // FDB conflict — retry with a new transaction.
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}

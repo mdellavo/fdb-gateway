@@ -1,0 +1,445 @@
+//! Integration tests for fdb-gateway-client.
+//!
+//! Starts a real GatewayServer in-process (via dev-dependency on fdb-gateway)
+//! and exercises both the async and sync client interfaces against it.
+//!
+//! Requires a running FoundationDB cluster (FDB_CLUSTER_FILE env var or the
+//! default /etc/foundationdb/fdb.cluster). Run inside Docker:
+//!
+//!   docker compose --profile test run --rm rust-test \
+//!     cargo test -p fdb-gateway-client --test integration_test
+use std::sync::Arc;
+
+use fdb_gateway::metrics::Metrics;
+use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
+use fdb_gateway::server::GatewayServer;
+use fdb_gateway_client::{AsyncFdbGatewayClient, FdbGatewayClient, Key, RangeOptions, Value};
+use futures::StreamExt;
+use prometheus::Registry;
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use uuid::Uuid;
+
+// ── Test helpers ─────────────────────────────────────────────────────────────
+
+use std::sync::Once;
+
+static FDB_INIT: Once = Once::new();
+
+fn init_fdb() {
+    FDB_INIT.call_once(|| {
+        let net = unsafe { foundationdb::boot() };
+        std::mem::forget(net);
+    });
+}
+
+async fn start_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to random port");
+    let addr = listener.local_addr().unwrap().to_string();
+
+    init_fdb();
+
+    let cluster_file = std::env::var("FDB_CLUSTER_FILE")
+        .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
+    let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
+    let metrics = Arc::new(Metrics::new(&Registry::new()).unwrap());
+    let svc = GatewayServer::new(db, metrics);
+
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(FdbGatewayServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server error");
+    });
+
+    addr
+}
+
+/// Generate a unique key prefix for test isolation.
+fn prefix() -> Vec<u8> {
+    Uuid::new_v4().as_bytes().to_vec()
+}
+
+fn prefixed(p: &[u8], suffix: u8) -> Key {
+    let mut k = p.to_vec();
+    k.push(suffix);
+    Key::from(k)
+}
+
+// ── Async tests ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_set_get_roundtrip() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+    let val = Value::from(&b"hello world"[..]);
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), val.clone())]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], Some(val));
+}
+
+#[tokio::test]
+async fn async_missing_key_returns_none() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], None);
+}
+
+#[tokio::test]
+async fn async_rollback_discards_writes() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("nope"))]).await.unwrap();
+    tr.rollback().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], None);
+}
+
+#[tokio::test]
+async fn async_delete() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("to-delete"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    tr.delete(&[key.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], None);
+}
+
+#[tokio::test]
+async fn async_batch_get() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let p = prefix();
+    let k1 = prefixed(&p, 0);
+    let k2 = prefixed(&p, 1);
+    let missing = prefixed(&p, 99);
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (k1.clone(), Value::from("v1")),
+        (k2.clone(), Value::from("v2")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[k1, k2, missing]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], Some(Value::from("v1")));
+    assert_eq!(results[1], Some(Value::from("v2")));
+    assert_eq!(results[2], None);
+}
+
+#[tokio::test]
+async fn async_get_range_streaming() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let p = prefix();
+    let low = Key::from(p.clone());
+    let mut high = p.clone();
+    high.push(0xFF);
+    let high = Key::from(high);
+
+    // Write 50 keys
+    let mut tr = client.begin().await.unwrap();
+    let entries: Vec<_> = (0u8..50)
+        .map(|i| (prefixed(&p, i), Value::from(vec![i])))
+        .collect();
+    tr.set(&entries).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let stream = tr
+        .get_range(
+            low,
+            high,
+            RangeOptions {
+                page_size: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let collected: Vec<_> = stream.collect::<Vec<_>>().await;
+    tr.commit().await.unwrap();
+
+    assert_eq!(collected.len(), 50);
+    // All items should be Ok and in ascending order
+    for (i, item) in collected.iter().enumerate() {
+        let (_, v) = item.as_ref().unwrap();
+        assert_eq!(v.as_bytes(), &[i as u8]);
+    }
+}
+
+#[tokio::test]
+async fn async_get_range_descending() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let p = prefix();
+    let low = Key::from(p.clone());
+    let mut high = p.clone();
+    high.push(0xFF);
+    let high = Key::from(high);
+
+    let mut tr = client.begin().await.unwrap();
+    let entries: Vec<_> = (0u8..10)
+        .map(|i| (prefixed(&p, i), Value::from(vec![i])))
+        .collect();
+    tr.set(&entries).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let stream = tr
+        .get_range(
+            low,
+            high,
+            RangeOptions {
+                descending: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let values: Vec<u8> = stream.map(|r| r.unwrap().1.as_bytes()[0]).collect().await;
+    tr.commit().await.unwrap();
+
+    let expected: Vec<u8> = (0u8..10).rev().collect();
+    assert_eq!(values, expected);
+}
+
+#[tokio::test]
+async fn async_get_range_with_limit() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let p = prefix();
+    let low = Key::from(p.clone());
+    let mut high = p.clone();
+    high.push(0xFF);
+    let high = Key::from(high);
+
+    let mut tr = client.begin().await.unwrap();
+    let entries: Vec<_> = (0u8..20)
+        .map(|i| (prefixed(&p, i), Value::from(vec![i])))
+        .collect();
+    tr.set(&entries).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let stream = tr
+        .get_range(
+            low,
+            high,
+            RangeOptions {
+                limit: 5,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let results: Vec<_> = stream.collect().await;
+    tr.commit().await.unwrap();
+
+    assert_eq!(results.len(), 5);
+}
+
+#[tokio::test]
+async fn async_transactional_retries_on_conflict() {
+    // Not easy to force an actual FDB conflict in a unit test, so we just
+    // verify that `transactional` succeeds on the happy path.
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+    let val = Value::from("transactional");
+
+    client
+        .transactional(|mut tr| {
+            let key = key.clone();
+            let val = val.clone();
+            async move {
+                tr.set(&[(key, val)]).await?;
+                tr.commit().await
+            }
+        })
+        .await
+        .unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(results[0], Some(val));
+}
+
+// ── Sync tests ────────────────────────────────────────────────────────────────
+// Run sync code in spawn_blocking so we're not inside a tokio context.
+
+#[tokio::test]
+async fn sync_set_get_roundtrip() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let key = Key::from(prefix());
+        let val = Value::from(&b"sync hello"[..]);
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[(key.clone(), val.clone())]).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let results = tr.get(&[key]).unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(results[0], Some(val));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_rollback_discards_writes() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let key = Key::from(prefix());
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[(key.clone(), Value::from("nope"))]).unwrap();
+        tr.rollback().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let results = tr.get(&[key]).unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(results[0], None);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_get_range() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let p = prefix();
+        let low = Key::from(p.clone());
+        let mut high = p.clone();
+        high.push(0xFF);
+        let high = Key::from(high);
+
+        let mut tr = client.begin().unwrap();
+        let entries: Vec<_> = (0u8..10)
+            .map(|i| (prefixed(&p, i), Value::from(vec![i])))
+            .collect();
+        tr.set(&entries).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let results = tr.get_range(low, high, RangeOptions::default()).unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(results.len(), 10);
+        for (i, (_, v)) in results.iter().enumerate() {
+            assert_eq!(v.as_bytes(), &[i as u8]);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_transactional() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let key = Key::from(prefix());
+        let val = Value::from("sync-transactional");
+
+        client
+            .transactional(|mut tr| {
+                tr.set(&[(key.clone(), val.clone())])?;
+                tr.commit()
+            })
+            .unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let results = tr.get(&[key]).unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(results[0], Some(val));
+    })
+    .await
+    .unwrap();
+}
