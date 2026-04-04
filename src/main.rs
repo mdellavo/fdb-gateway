@@ -4,9 +4,11 @@ use std::sync::Arc;
 use axum::routing::get;
 use prometheus::{Registry, TextEncoder};
 
+use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
+use tonic::transport::{Identity, ServerTlsConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -32,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(metrics_server(metrics_addr, Arc::clone(&registry)));
 
     let svc = GatewayServer::new(db, metrics);
+    let auth_interceptor = AuthInterceptor::from_env();
 
     let addr: SocketAddr = std::env::var("LISTEN_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:50051".to_string())
@@ -40,10 +43,35 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("fdb-gateway listening on {}", addr);
     tracing::info!("metrics listening on http://{}/metrics", metrics_addr);
 
-    tonic::transport::Server::builder()
-        .add_service(FdbGatewayServer::new(svc))
-        .serve(addr)
-        .await?;
+    let mut builder = tonic::transport::Server::builder();
+
+    match (
+        std::env::var("TLS_CERT_FILE").ok(),
+        std::env::var("TLS_KEY_FILE").ok(),
+    ) {
+        (Some(cert_path), Some(key_path)) => {
+            let cert = tokio::fs::read(&cert_path).await?;
+            let key = tokio::fs::read(&key_path).await?;
+            let identity = Identity::from_pem(cert, key);
+            let tls = ServerTlsConfig::new().identity(identity);
+            tracing::info!("TLS enabled (cert: {cert_path}, key: {key_path})");
+            builder
+                .tls_config(tls)?
+                .add_service(FdbGatewayServer::with_interceptor(svc, auth_interceptor))
+                .serve(addr)
+                .await?;
+        }
+        (None, None) => {
+            tracing::info!("TLS not configured, serving plaintext");
+            builder
+                .add_service(FdbGatewayServer::with_interceptor(svc, auth_interceptor))
+                .serve(addr)
+                .await?;
+        }
+        _ => {
+            anyhow::bail!("TLS_CERT_FILE and TLS_KEY_FILE must both be set or both be unset");
+        }
+    }
 
     Ok(())
 }

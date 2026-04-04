@@ -33,6 +33,9 @@ python-client/docs/_build/
 .coverage
 htmlcov/
 
+# ── TLS dev certificates (generate with scripts/gen-dev-certs.sh) ────────────
+/certs/
+
 # ── OS / editors ─────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db

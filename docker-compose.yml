@@ -80,12 +80,18 @@ services:
       dockerfile: docker/gateway/Dockerfile
     volumes:
       - fdb-cluster:/etc/foundationdb:ro
+      # - ./certs:/certs:ro   # mount dev certs when TLS env vars are set
     ports:
       - "50051:50051"
       - "9090:9090"
     environment:
       FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
       RUST_LOG: info
+      # To enable TLS: run scripts/gen-dev-certs.sh, then uncomment:
+      # TLS_CERT_FILE: /certs/server.crt
+      # TLS_KEY_FILE: /certs/server.key
+      # To enable JWT auth (generate tokens with scripts/gen-dev-token.py):
+      # JWT_SECRET: your-secret-here
     depends_on:
       fdb-init:
         condition: service_completed_successfully

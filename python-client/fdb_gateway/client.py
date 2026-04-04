@@ -7,6 +7,7 @@ from typing import Any
 
 import grpc
 
+from .auth import _BearerInterceptor
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
 from .transaction import Transaction
@@ -26,8 +27,20 @@ class FdbGatewayClient:
     :meth:`start_transaction` (or via :meth:`transactional`).
     """
 
-    def __init__(self, address: str = "localhost:50051") -> None:
-        self._channel = grpc.insecure_channel(address)
+    def __init__(
+        self,
+        address: str = "localhost:50051",
+        *,
+        credentials: grpc.ChannelCredentials | None = None,
+        token: str | None = None,
+    ) -> None:
+        if credentials is not None:
+            channel = grpc.secure_channel(address, credentials)
+        else:
+            channel = grpc.insecure_channel(address)
+        if token is not None:
+            channel = grpc.intercept_channel(channel, _BearerInterceptor(token))
+        self._channel = channel
         self._stub = pb2_grpc.FdbGatewayStub(self._channel)
 
     def ping(self) -> float:

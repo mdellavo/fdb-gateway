@@ -19,6 +19,9 @@ test = [
     "pytest-asyncio>=0.23",
     "testcontainers[compose]>=4.0",
 ]
+dev = [
+    "PyJWT>=2.8",
+]
 docs = [
     "sphinx>=7",
     "furo>=2024.1.29",

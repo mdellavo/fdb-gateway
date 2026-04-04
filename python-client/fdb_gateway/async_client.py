@@ -9,6 +9,7 @@ import grpc
 import grpc.aio
 
 from .async_transaction import AsyncTransaction
+from .auth import _AsyncBearerInterceptor
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
 
@@ -24,8 +25,18 @@ class AsyncFdbGatewayClient:
                 await tr.set([(Key(["ns", "k"]), Value(b"hello"))])
     """
 
-    def __init__(self, address: str = "localhost:50051") -> None:
-        self._channel = grpc.aio.insecure_channel(address)
+    def __init__(
+        self,
+        address: str = "localhost:50051",
+        *,
+        credentials: grpc.ChannelCredentials | None = None,
+        token: str | None = None,
+    ) -> None:
+        interceptors = [_AsyncBearerInterceptor(token)] if token is not None else []
+        if credentials is not None:
+            self._channel = grpc.aio.secure_channel(address, credentials, interceptors=interceptors)
+        else:
+            self._channel = grpc.aio.insecure_channel(address, interceptors=interceptors)
         self._stub = pb2_grpc.FdbGatewayStub(self._channel)
 
     async def ping(self) -> float:
