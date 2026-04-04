@@ -12,9 +12,12 @@ use tonic::{Request, Response, Status};
 
 use crate::metrics::Metrics;
 use crate::proto::{
-    fdb_gateway_server::FdbGateway, BeginTransactionRequest, BeginTransactionResponse,
-    CommitRequest, DeleteRequest, GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key,
-    KeyResult, KeyValue, PingRequest, PingResponse, RollbackRequest, SetRequest,
+    fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
+    pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
+    BeginTransactionResponse, CommitRequest, DeleteRequest, ExecutePipelineRequest,
+    ExecutePipelineResponse, GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key,
+    KeyResult, KeyValue, PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult,
+    PipelineGetResult, RollbackRequest, SetRequest,
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
@@ -376,5 +379,204 @@ impl FdbGateway for GatewayServer {
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    // ---- Pipeline ----
+
+    async fn execute_pipeline(
+        &self,
+        request: Request<ExecutePipelineRequest>,
+    ) -> Result<Response<ExecutePipelineResponse>, Status> {
+        let start = Instant::now();
+        let cmds = request.into_inner().commands;
+
+        let result = (async {
+            let mut trx = Some(self.db.create_trx().map_err(|e| {
+                self.metrics
+                    .fdb_errors
+                    .with_label_values(&["execute_pipeline"])
+                    .inc();
+                Status::internal(e.to_string())
+            })?);
+
+            let mut results: Vec<PipelineCommandResult> = Vec::with_capacity(cmds.len());
+            let mut committed = false;
+
+            for cmd in cmds {
+                match cmd.command {
+                    Some(PipelineCmd::Get(g)) => {
+                        let t = trx.as_ref().unwrap();
+                        let futs: Vec<_> = g.keys.iter().map(|k| t.get(&k.packed, false)).collect();
+                        let raw = future::join_all(futs).await;
+                        let key_results = raw
+                            .into_iter()
+                            .zip(g.keys.iter())
+                            .map(|(res, orig)| {
+                                let val = res.map_err(|e| {
+                                    self.metrics
+                                        .fdb_errors
+                                        .with_label_values(&["execute_pipeline"])
+                                        .inc();
+                                    Status::internal(e.to_string())
+                                })?;
+                                Ok(KeyResult {
+                                    key: Some(orig.clone()),
+                                    value: val.map(|v| v.to_vec()),
+                                })
+                            })
+                            .collect::<Result<Vec<_>, Status>>()?;
+                        self.metrics.keys_read.inc_by(key_results.len() as f64);
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::Get(PipelineGetResult {
+                                results: key_results,
+                            })),
+                        });
+                    }
+                    Some(PipelineCmd::Set(s)) => {
+                        let t = trx.as_ref().unwrap();
+                        for kv in &s.entries {
+                            let k = kv
+                                .key
+                                .as_ref()
+                                .ok_or_else(|| Status::invalid_argument("missing key in entry"))?;
+                            t.set(&k.packed, &kv.value);
+                            let bucket = key_bucket(&k.packed);
+                            self.metrics.key_writes.with_label_values(&[&bucket]).inc();
+                        }
+                        self.metrics.keys_written.inc_by(s.entries.len() as f64);
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::Set(())),
+                        });
+                    }
+                    Some(PipelineCmd::Delete(d)) => {
+                        let t = trx.as_ref().unwrap();
+                        for k in &d.keys {
+                            t.clear(&k.packed);
+                        }
+                        self.metrics.keys_deleted.inc_by(d.keys.len() as f64);
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::Delete(())),
+                        });
+                    }
+                    Some(PipelineCmd::GetRange(r)) => {
+                        let low = r
+                            .low
+                            .as_ref()
+                            .ok_or_else(|| Status::invalid_argument("missing low key"))?
+                            .packed
+                            .clone();
+                        let high = r
+                            .high
+                            .as_ref()
+                            .ok_or_else(|| Status::invalid_argument("missing high key"))?
+                            .packed
+                            .clone();
+                        let limit = if r.limit > 0 {
+                            Some(r.limit as usize)
+                        } else {
+                            None
+                        };
+                        let mut all_kvs: Vec<KeyValue> = Vec::new();
+                        let mut cur_low = low;
+                        let mut cur_high = high;
+                        loop {
+                            let page_size = match limit {
+                                Some(l) => {
+                                    let remaining = l.saturating_sub(all_kvs.len());
+                                    if remaining == 0 {
+                                        break;
+                                    }
+                                    remaining.min(1000)
+                                }
+                                None => 1000,
+                            };
+                            let opt = RangeOption {
+                                limit: Some(page_size),
+                                reverse: r.descending,
+                                mode: StreamingMode::WantAll,
+                                ..RangeOption::from((cur_low.as_slice(), cur_high.as_slice()))
+                            };
+                            let page = trx
+                                .as_ref()
+                                .unwrap()
+                                .get_range(&opt, 1, false)
+                                .await
+                                .map_err(|e| {
+                                    self.metrics
+                                        .fdb_errors
+                                        .with_label_values(&["execute_pipeline"])
+                                        .inc();
+                                    Status::internal(e.to_string())
+                                })?;
+                            if page.is_empty() {
+                                break;
+                            }
+                            let last = page.last().unwrap().key().to_vec();
+                            let done = page.len() < page_size;
+                            if r.descending {
+                                cur_high = last;
+                            } else {
+                                let mut next = last;
+                                next.push(0x00);
+                                cur_low = next;
+                            }
+                            all_kvs.extend(page.iter().map(|kv| KeyValue {
+                                key: Some(Key {
+                                    packed: kv.key().to_vec(),
+                                }),
+                                value: kv.value().to_vec(),
+                            }));
+                            if done {
+                                break;
+                            }
+                        }
+                        self.metrics.range_results.inc_by(all_kvs.len() as f64);
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::GetRange(PipelineGetRangeResult {
+                                results: all_kvs,
+                            })),
+                        });
+                    }
+                    Some(PipelineCmd::Commit(_)) => {
+                        trx.take().unwrap().commit().await.map_err(|e| {
+                            self.metrics
+                                .fdb_errors
+                                .with_label_values(&["execute_pipeline"])
+                                .inc();
+                            Status::internal(e.to_string())
+                        })?;
+                        committed = true;
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::Commit(())),
+                        });
+                        break; // explicit commit terminates the pipeline
+                    }
+                    None => {
+                        return Err(Status::invalid_argument("pipeline command has no content"));
+                    }
+                }
+            }
+
+            // Implicit commit if no explicit Commit command was present
+            if !committed {
+                trx.take().unwrap().commit().await.map_err(|e| {
+                    self.metrics
+                        .fdb_errors
+                        .with_label_values(&["execute_pipeline"])
+                        .inc();
+                    Status::internal(e.to_string())
+                })?;
+                results.push(PipelineCommandResult {
+                    result: Some(PipelineRes::Commit(())),
+                });
+            }
+
+            Ok(Response::new(ExecutePipelineResponse { results }))
+        })
+        .await;
+
+        self.metrics
+            .record_rpc("execute_pipeline", start, result.is_ok());
+        result
     }
 }

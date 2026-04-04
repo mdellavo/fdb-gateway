@@ -1,0 +1,187 @@
+use bytes::Bytes;
+
+use crate::error::Result;
+use crate::interceptor::Stub;
+use crate::proto::{
+    self, pipeline_command_result::Result as ProtoResult, ExecutePipelineRequest, KeyValue,
+    PipelineCommand, PipelineCommitCommand, PipelineDeleteCommand, PipelineGetCommand,
+    PipelineGetRangeCommand, PipelineSetCommand,
+};
+use crate::types::{Key, RangeOptions, Value};
+
+/// The result of a single pipeline command, in the same order as the request.
+#[derive(Debug)]
+pub enum PipelineResult {
+    /// Result of a `get` command: values in the same order as the requested keys.
+    Get(Vec<Option<Value>>),
+    /// Result of a `set` command (no payload).
+    Set,
+    /// Result of a `delete` command (no payload).
+    Delete,
+    /// Result of a `get_range` command: all matching key-value pairs.
+    GetRange(Vec<(Key, Value)>),
+    /// The transaction was committed (explicit or implicit).
+    Commit,
+}
+
+/// Builder for a pipeline transaction.
+///
+/// Construct via [`AsyncFdbGatewayClient::pipeline`] or
+/// [`FdbGatewayClient::pipeline`], add commands, then call
+/// [`execute`](PipelineBuilder::execute).
+///
+/// The server executes all commands sequentially in a single FDB transaction
+/// and commits after the last command (or at an explicit `.commit()` position
+/// if one is added). The result vector is aligned with the command list.
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn example(client: fdb_gateway_client::AsyncFdbGatewayClient) -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{Key, Value, RangeOptions};
+///
+/// let results = client
+///     .pipeline()
+///     .set(&[(Key::from("k1"), Value::from("v1"))])
+///     .get(&[Key::from("k1")])
+///     .execute()
+///     .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct PipelineBuilder {
+    pub(crate) stub: Stub,
+    pub(crate) commands: Vec<PipelineCommand>,
+}
+
+impl PipelineBuilder {
+    pub(crate) fn new(stub: Stub) -> Self {
+        Self {
+            stub,
+            commands: Vec::new(),
+        }
+    }
+
+    /// Add a `get` command: fetch the given keys.
+    pub fn get(mut self, keys: &[Key]) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::Get(PipelineGetCommand {
+                keys: keys
+                    .iter()
+                    .map(|k| proto::Key {
+                        packed: k.0.to_vec(),
+                    })
+                    .collect(),
+            })),
+        });
+        self
+    }
+
+    /// Add a `set` command: write the given key-value pairs.
+    pub fn set(mut self, entries: &[(Key, Value)]) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::Set(PipelineSetCommand {
+                entries: entries
+                    .iter()
+                    .map(|(k, v)| KeyValue {
+                        key: Some(proto::Key {
+                            packed: k.0.to_vec(),
+                        }),
+                        value: v.0.to_vec(),
+                    })
+                    .collect(),
+            })),
+        });
+        self
+    }
+
+    /// Add a `delete` command: remove the given keys.
+    pub fn delete(mut self, keys: &[Key]) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::Delete(
+                PipelineDeleteCommand {
+                    keys: keys
+                        .iter()
+                        .map(|k| proto::Key {
+                            packed: k.0.to_vec(),
+                        })
+                        .collect(),
+                },
+            )),
+        });
+        self
+    }
+
+    /// Add a `get_range` command: collect all key-value pairs in `[low, high)`.
+    pub fn get_range(mut self, low: Key, high: Key, opts: RangeOptions) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::GetRange(
+                PipelineGetRangeCommand {
+                    low: Some(proto::Key {
+                        packed: low.0.to_vec(),
+                    }),
+                    high: Some(proto::Key {
+                        packed: high.0.to_vec(),
+                    }),
+                    limit: opts.limit,
+                    descending: opts.descending,
+                },
+            )),
+        });
+        self
+    }
+
+    /// Explicitly place a commit at this position in the pipeline.
+    ///
+    /// This is optional — if omitted the server commits implicitly after the
+    /// last command. Use this to commit mid-pipeline (commands after the commit
+    /// are not executed).
+    pub fn commit(mut self) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::Commit(
+                PipelineCommitCommand {},
+            )),
+        });
+        self
+    }
+
+    /// Send the pipeline to the server and return per-command results.
+    pub async fn execute(mut self) -> Result<Vec<PipelineResult>> {
+        let resp = self
+            .stub
+            .execute_pipeline(ExecutePipelineRequest {
+                commands: self.commands,
+            })
+            .await?
+            .into_inner();
+
+        resp.results
+            .into_iter()
+            .map(|r| match r.result {
+                Some(ProtoResult::Get(g)) => Ok(PipelineResult::Get(
+                    g.results
+                        .into_iter()
+                        .map(|kr| kr.value.map(|v| Value(Bytes::from(v))))
+                        .collect(),
+                )),
+                Some(ProtoResult::Set(_)) => Ok(PipelineResult::Set),
+                Some(ProtoResult::Delete(_)) => Ok(PipelineResult::Delete),
+                Some(ProtoResult::GetRange(r)) => Ok(PipelineResult::GetRange(
+                    r.results
+                        .into_iter()
+                        .map(|kv| {
+                            let key =
+                                Key(Bytes::from(kv.key.map(|k| k.packed).unwrap_or_default()));
+                            let val = Value(Bytes::from(kv.value));
+                            (key, val)
+                        })
+                        .collect(),
+                )),
+                Some(ProtoResult::Commit(_)) => Ok(PipelineResult::Commit),
+                None => Err(crate::error::Error::Status(tonic::Status::internal(
+                    "pipeline result has no content",
+                ))),
+            })
+            .collect()
+    }
+}

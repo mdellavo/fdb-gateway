@@ -61,6 +61,53 @@ message GetRangePage {
   repeated KeyValue results = 1;
 }
 
+// --- Pipeline ---
+
+// A pipeline bundles multiple commands into a single RPC.
+// The server executes them sequentially on one FDB transaction and commits
+// after the last command (or at an explicit PipelineCommitCommand if present).
+
+message PipelineGetCommand      { repeated Key      keys    = 1; }
+message PipelineSetCommand      { repeated KeyValue entries = 1; }
+message PipelineDeleteCommand   { repeated Key      keys    = 1; }
+message PipelineGetRangeCommand {
+  Key   low        = 1;
+  Key   high       = 2;
+  int32 limit      = 3; // max total results; 0 = no limit
+  bool  descending = 4;
+}
+// Commit is optional: if present it terminates execution at that position.
+// If absent the server commits implicitly after all commands.
+message PipelineCommitCommand {}
+
+message PipelineCommand {
+  oneof command {
+    PipelineGetCommand      get       = 1;
+    PipelineSetCommand      set       = 2;
+    PipelineDeleteCommand   delete    = 3;
+    PipelineGetRangeCommand get_range = 4;
+    PipelineCommitCommand   commit    = 5;
+  }
+}
+
+message PipelineGetResult      { repeated KeyResult results = 1; }
+message PipelineGetRangeResult { repeated KeyValue  results = 1; }
+
+// One entry per command; indices align with the request list.
+// set / delete / commit slots carry no payload (Empty).
+message PipelineCommandResult {
+  oneof result {
+    PipelineGetResult      get       = 1;
+    google.protobuf.Empty  set       = 2;
+    google.protobuf.Empty  delete    = 3;
+    PipelineGetRangeResult get_range = 4;
+    google.protobuf.Empty  commit    = 5;
+  }
+}
+
+message ExecutePipelineRequest  { repeated PipelineCommand       commands = 1; }
+message ExecutePipelineResponse { repeated PipelineCommandResult results  = 1; }
+
 service FdbGateway {
   rpc Ping (PingRequest) returns (PingResponse);
 
@@ -74,4 +121,7 @@ service FdbGateway {
 
   // Server-streaming: sends pages until range is exhausted or limit reached.
   rpc GetRange (GetRangeRequest) returns (stream GetRangePage);
+
+  // Execute multiple commands in one transaction with a single round-trip.
+  rpc ExecutePipeline (ExecutePipelineRequest) returns (ExecutePipelineResponse);
 }

@@ -5,6 +5,7 @@ use tokio::runtime::Runtime;
 
 use crate::async_client::AsyncFdbGatewayClient;
 use crate::error::{Error, Result};
+use crate::pipeline::{PipelineBuilder, PipelineResult};
 use crate::transaction::Transaction;
 
 /// Synchronous gRPC client for fdb-gateway.
@@ -84,6 +85,17 @@ impl FdbGatewayClient {
         })
     }
 
+    /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.
+    ///
+    /// Call [`PipelineBuilder`] methods to add commands, then call
+    /// `execute_sync` on the returned builder.
+    pub fn pipeline(&self) -> SyncPipelineBuilder {
+        SyncPipelineBuilder {
+            inner: self.inner.pipeline(),
+            rt: Arc::clone(&self.rt),
+        }
+    }
+
     /// Execute `f` inside a transaction, retrying automatically on FDB
     /// conflicts (`ABORTED` status).
     ///
@@ -117,5 +129,67 @@ impl FdbGatewayClient {
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+/// Synchronous wrapper around [`PipelineBuilder`].
+///
+/// Obtained from [`FdbGatewayClient::pipeline`]. Add commands via the
+/// builder methods (which mirror [`PipelineBuilder`]), then call
+/// [`execute`](SyncPipelineBuilder::execute) to run the pipeline.
+pub struct SyncPipelineBuilder {
+    inner: PipelineBuilder,
+    rt: Arc<Runtime>,
+}
+
+impl SyncPipelineBuilder {
+    /// Add a `get` command.
+    pub fn get(self, keys: &[crate::types::Key]) -> Self {
+        Self {
+            inner: self.inner.get(keys),
+            rt: self.rt,
+        }
+    }
+
+    /// Add a `set` command.
+    pub fn set(self, entries: &[(crate::types::Key, crate::types::Value)]) -> Self {
+        Self {
+            inner: self.inner.set(entries),
+            rt: self.rt,
+        }
+    }
+
+    /// Add a `delete` command.
+    pub fn delete(self, keys: &[crate::types::Key]) -> Self {
+        Self {
+            inner: self.inner.delete(keys),
+            rt: self.rt,
+        }
+    }
+
+    /// Add a `get_range` command.
+    pub fn get_range(
+        self,
+        low: crate::types::Key,
+        high: crate::types::Key,
+        opts: crate::types::RangeOptions,
+    ) -> Self {
+        Self {
+            inner: self.inner.get_range(low, high, opts),
+            rt: self.rt,
+        }
+    }
+
+    /// Add an explicit commit at this position.
+    pub fn commit(self) -> Self {
+        Self {
+            inner: self.inner.commit(),
+            rt: self.rt,
+        }
+    }
+
+    /// Execute the pipeline synchronously.
+    pub fn execute(self) -> Result<Vec<PipelineResult>> {
+        self.rt.block_on(self.inner.execute())
     }
 }

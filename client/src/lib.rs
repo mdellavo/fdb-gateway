@@ -48,6 +48,7 @@ pub mod async_client;
 pub mod async_transaction;
 pub mod client;
 pub mod error;
+pub mod pipeline;
 pub mod transaction;
 pub mod types;
 
@@ -58,7 +59,8 @@ mod proto {
 
 pub use async_client::AsyncFdbGatewayClient;
 pub use async_transaction::{AsyncTransaction, KeyValueStream};
-pub use client::FdbGatewayClient;
+pub use client::{FdbGatewayClient, SyncPipelineBuilder};
 pub use error::{Error, Result};
+pub use pipeline::{PipelineBuilder, PipelineResult};
 pub use transaction::Transaction;
 pub use types::{Key, RangeOptions, Value};

@@ -7,6 +7,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use crate::async_transaction::AsyncTransaction;
 use crate::error::{Error, Result};
 use crate::interceptor::{BearerInterceptor, Stub};
+use crate::pipeline::PipelineBuilder;
 use crate::proto::fdb_gateway_client::FdbGatewayClient as ProtoClient;
 use crate::proto::{BeginTransactionRequest, PingRequest};
 
@@ -104,6 +105,27 @@ impl AsyncFdbGatewayClient {
             self.stub.clone(),
             resp.transaction_id,
         ))
+    }
+
+    /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example(client: fdb_gateway_client::AsyncFdbGatewayClient) -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{Key, Value};
+    ///
+    /// let results = client
+    ///     .pipeline()
+    ///     .set(&[(Key::from("k"), Value::from("v"))])
+    ///     .get(&[Key::from("k")])
+    ///     .execute()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn pipeline(&self) -> PipelineBuilder {
+        PipelineBuilder::new(self.stub.clone())
     }
 
     /// Execute `f` inside a transaction, committing on success and retrying

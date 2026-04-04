@@ -68,6 +68,8 @@ enum Command {
     Delete(DeleteArgs),
     /// Scan a key range [low, high)
     GetRange(GetRangeArgs),
+    /// Execute multiple commands in one transaction (one round-trip)
+    Pipeline(PipelineArgs),
 }
 
 // ── Subcommand argument structs ───────────────────────────────────────────────
@@ -132,6 +134,23 @@ struct GetRangeArgs {
     page_size: i32,
 }
 
+#[derive(clap::Args)]
+struct PipelineArgs {
+    /// Ordered pipeline operations.
+    ///
+    /// Each operation is one of:
+    ///   get KEY [KEY…]
+    ///   set KEY=VALUE [KEY=VALUE…]
+    ///   delete KEY [KEY…]
+    ///   get-range LOW HIGH [--limit N] [--desc]
+    ///   commit
+    ///
+    /// Example:
+    ///   pipeline set 6b31=7631 get 6b31 commit
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    ops: Vec<String>,
+}
+
 // ── Argument parsers ──────────────────────────────────────────────────────────
 
 fn parse_duration(s: &str) -> Result<Duration, String> {
@@ -165,6 +184,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Set(args) => cmd_set(&client, &cli.global, args).await,
         Command::Delete(args) => cmd_delete(&client, &cli.global, args).await,
         Command::GetRange(args) => cmd_get_range(&client, &cli.global, args).await,
+        Command::Pipeline(args) => cmd_pipeline(&client, &cli.global, args).await,
     }
 }
 
@@ -345,6 +365,274 @@ async fn cmd_get_range(
     }
 
     tr.commit().await.context("commit")?;
+
+    Ok(())
+}
+
+// ── pipeline ──────────────────────────────────────────────────────────────────
+
+/// A single parsed pipeline operation.
+enum PipelineOp {
+    Get(Vec<String>),
+    Set(Vec<(String, String)>),
+    Delete(Vec<String>),
+    GetRange {
+        low: String,
+        high: String,
+        limit: i32,
+        descending: bool,
+    },
+    Commit,
+}
+
+fn is_op_keyword(s: &str) -> bool {
+    matches!(s, "get" | "set" | "delete" | "get-range" | "commit")
+}
+
+fn parse_pipeline_ops(tokens: &[String]) -> anyhow::Result<Vec<PipelineOp>> {
+    let mut ops = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "get" => {
+                i += 1;
+                let mut keys = Vec::new();
+                while i < tokens.len() && !is_op_keyword(&tokens[i]) {
+                    keys.push(tokens[i].clone());
+                    i += 1;
+                }
+                anyhow::ensure!(!keys.is_empty(), "get: requires at least one key");
+                ops.push(PipelineOp::Get(keys));
+            }
+            "set" => {
+                i += 1;
+                let mut entries = Vec::new();
+                while i < tokens.len() && !is_op_keyword(&tokens[i]) {
+                    entries.push(parse_kv(&tokens[i]).map_err(|e| anyhow::anyhow!(e))?);
+                    i += 1;
+                }
+                anyhow::ensure!(!entries.is_empty(), "set: requires at least one KEY=VALUE");
+                ops.push(PipelineOp::Set(entries));
+            }
+            "delete" => {
+                i += 1;
+                let mut keys = Vec::new();
+                while i < tokens.len() && !is_op_keyword(&tokens[i]) {
+                    keys.push(tokens[i].clone());
+                    i += 1;
+                }
+                anyhow::ensure!(!keys.is_empty(), "delete: requires at least one key");
+                ops.push(PipelineOp::Delete(keys));
+            }
+            "get-range" => {
+                i += 1;
+                let low = tokens
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("get-range: missing low key"))?
+                    .clone();
+                i += 1;
+                let high = tokens
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("get-range: missing high key"))?
+                    .clone();
+                i += 1;
+                let mut limit = 0i32;
+                let mut descending = false;
+                while i < tokens.len() && tokens[i].starts_with("--") {
+                    match tokens[i].as_str() {
+                        "--limit" => {
+                            i += 1;
+                            limit = tokens
+                                .get(i)
+                                .ok_or_else(|| anyhow::anyhow!("--limit requires a value"))?
+                                .parse()
+                                .context("invalid --limit value")?;
+                            i += 1;
+                        }
+                        "--desc" => {
+                            descending = true;
+                            i += 1;
+                        }
+                        other => anyhow::bail!("get-range: unknown flag {other:?}"),
+                    }
+                }
+                ops.push(PipelineOp::GetRange {
+                    low,
+                    high,
+                    limit,
+                    descending,
+                });
+            }
+            "commit" => {
+                ops.push(PipelineOp::Commit);
+                i += 1;
+            }
+            other => anyhow::bail!("unknown pipeline op: {other:?}"),
+        }
+    }
+    Ok(ops)
+}
+
+async fn cmd_pipeline(
+    client: &fdb_gateway_client::AsyncFdbGatewayClient,
+    global: &GlobalOpts,
+    args: PipelineArgs,
+) -> anyhow::Result<()> {
+    let ops = parse_pipeline_ops(&args.ops)?;
+
+    // Build pipeline and collect decoded keys for get ops (for display).
+    let mut builder = client.pipeline();
+    // Parallel list: one entry per op, Some(keys) for Get ops, None for others.
+    let mut get_key_lists: Vec<Option<Vec<fdb_gateway_client::Key>>> = Vec::new();
+
+    for op in &ops {
+        match op {
+            PipelineOp::Get(keys) => {
+                let decoded: Vec<_> = keys
+                    .iter()
+                    .map(|s| decode_key(s, global.encoding))
+                    .collect::<anyhow::Result<_>>()?;
+                get_key_lists.push(Some(decoded.clone()));
+                builder = builder.get(&decoded);
+            }
+            PipelineOp::Set(entries) => {
+                let decoded: Vec<_> = entries
+                    .iter()
+                    .map(|(k, v)| {
+                        Ok((
+                            decode_key(k, global.encoding)?,
+                            decode_value(v, global.encoding)?,
+                        ))
+                    })
+                    .collect::<anyhow::Result<_>>()?;
+                get_key_lists.push(None);
+                builder = builder.set(&decoded);
+            }
+            PipelineOp::Delete(keys) => {
+                let decoded: Vec<_> = keys
+                    .iter()
+                    .map(|s| decode_key(s, global.encoding))
+                    .collect::<anyhow::Result<_>>()?;
+                get_key_lists.push(None);
+                builder = builder.delete(&decoded);
+            }
+            PipelineOp::GetRange {
+                low,
+                high,
+                limit,
+                descending,
+            } => {
+                let lo = decode_key(low, global.encoding).context("invalid get-range low key")?;
+                let hi = decode_key(high, global.encoding).context("invalid get-range high key")?;
+                get_key_lists.push(None);
+                builder = builder.get_range(
+                    lo,
+                    hi,
+                    RangeOptions {
+                        limit: *limit,
+                        descending: *descending,
+                        page_size: 0,
+                    },
+                );
+            }
+            PipelineOp::Commit => {
+                get_key_lists.push(None);
+                builder = builder.commit();
+            }
+        }
+    }
+
+    let results = builder.execute().await.context("execute pipeline")?;
+
+    // results may have one extra implicit-commit entry at the end
+    for (idx, result) in results.iter().enumerate() {
+        use fdb_gateway_client::PipelineResult;
+        match result {
+            PipelineResult::Get(values) => {
+                // Look up the decoded keys for this get result slot
+                let keys = get_key_lists
+                    .get(idx)
+                    .and_then(|o| o.as_ref())
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                match global.output {
+                    OutputFormat::Text => {
+                        for (key, v) in keys.iter().zip(values.iter()) {
+                            print_kv(key, v.as_ref(), global.encoding, global.output);
+                        }
+                    }
+                    OutputFormat::Json => {
+                        let entries: Vec<_> = keys
+                            .iter()
+                            .zip(values.iter())
+                            .map(|(k, v)| {
+                                serde_json::json!({
+                                    "key": to_hex(k.as_bytes()),
+                                    "value": v.as_ref().map(|val| to_hex(val.as_bytes())),
+                                })
+                            })
+                            .collect();
+                        println!(
+                            "{}",
+                            serde_json::json!({"index": idx, "op": "get", "results": entries})
+                        );
+                    }
+                }
+            }
+            PipelineResult::Set => match global.output {
+                OutputFormat::Text => println!("[{idx}] set: ok"),
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "set", "ok": true})
+                    )
+                }
+            },
+            PipelineResult::Delete => match global.output {
+                OutputFormat::Text => println!("[{idx}] delete: ok"),
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "delete", "ok": true})
+                    )
+                }
+            },
+            PipelineResult::GetRange(kvs) => match global.output {
+                OutputFormat::Text => {
+                    for (key, value) in kvs {
+                        let key_col = encode_key(key, global.encoding);
+                        let display = encoding::display_bytes(value.as_bytes());
+                        let hex_col = to_hex(value.as_bytes());
+                        println!("{key_col:<24}  {display:<32}  {hex_col}");
+                    }
+                }
+                OutputFormat::Json => {
+                    let entries: Vec<_> = kvs
+                        .iter()
+                        .map(|(k, v)| {
+                            serde_json::json!({
+                                "key": to_hex(k.as_bytes()),
+                                "value": to_hex(v.as_bytes()),
+                            })
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "get-range", "results": entries})
+                    );
+                }
+            },
+            PipelineResult::Commit => match global.output {
+                OutputFormat::Text => println!("[{idx}] commit: ok"),
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "commit", "ok": true})
+                    )
+                }
+            },
+        }
+    }
 
     Ok(())
 }

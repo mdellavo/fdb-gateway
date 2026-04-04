@@ -10,6 +10,7 @@ import grpc.aio
 
 from .async_transaction import AsyncTransaction
 from .auth import _AsyncBearerInterceptor
+from .pipeline import AsyncPipeline
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
 
@@ -49,6 +50,21 @@ class AsyncFdbGatewayClient:
         """Open a new server-side FDB transaction."""
         resp = await self._stub.BeginTransaction(pb2.BeginTransactionRequest())
         return AsyncTransaction(self._stub, resp.transaction_id)
+
+    def pipeline(self) -> AsyncPipeline:
+        """
+        Create an :class:`AsyncPipeline` builder for sending multiple commands in one RPC.
+
+        Example::
+
+            results = await (
+                client.pipeline()
+                .set([(Key(["ns", "k"]), Value(b"v"))])
+                .get([Key(["ns", "k"])])
+                .execute()
+            )
+        """
+        return AsyncPipeline(self._stub)
 
     def transactional(self, func: Callable) -> Callable:
         """

@@ -8,6 +8,7 @@ from typing import Any
 import grpc
 
 from .auth import _BearerInterceptor
+from .pipeline import Pipeline
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
 from .transaction import Transaction
@@ -53,6 +54,21 @@ class FdbGatewayClient:
         """Open a new server-side FDB transaction."""
         resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest())
         return Transaction(self._stub, resp.transaction_id)
+
+    def pipeline(self) -> Pipeline:
+        """
+        Create a :class:`Pipeline` builder for sending multiple commands in one RPC.
+
+        Example::
+
+            results = (
+                client.pipeline()
+                .set([(Key(["ns", "k"]), Value(b"v"))])
+                .get([Key(["ns", "k"])])
+                .execute()
+            )
+        """
+        return Pipeline(self._stub)
 
     def transactional(self, func: Callable) -> Callable:
         """

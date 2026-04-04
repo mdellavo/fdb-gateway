@@ -18,14 +18,21 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY build.rs ./
 COPY proto/ proto/
-RUN mkdir -p src/bin \
+COPY client/Cargo.toml client/build.rs client/
+COPY cli/Cargo.toml cli/
+
+RUN mkdir -p src/bin client/src cli/src \
     && echo "pub fn _dummy() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && echo "fn main() {}" > src/bin/status_exporter.rs \
-    && cargo build --release 2>/dev/null; rm -rf src
+    && echo "pub fn _dummy() {}" > client/src/lib.rs \
+    && echo "fn main() {}" > cli/src/main.rs \
+    && cargo build --release 2>/dev/null; rm -rf src client/src cli/src
 
 COPY src/ src/
-RUN find src -name "*.rs" -exec touch {} \; && cargo build --release --bin fdb-status-exporter
+COPY client/src/ client/src/
+COPY cli/src/ cli/src/
+RUN find src client/src cli/src -name "*.rs" -exec touch {} \; && cargo build --release --bin fdb-status-exporter
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim
