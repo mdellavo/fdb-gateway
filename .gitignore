@@ -43,3 +43,7 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+# Terraform
+infra/.terraform/
+infra/.terraform.lock.hcl
