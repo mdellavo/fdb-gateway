@@ -9,10 +9,12 @@
 //!   SCRAPE_INTERVAL_SECS  poll interval          (default: 15)
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use axum::http::StatusCode;
 use axum::routing::get;
 use foundationdb::options::TransactionOption;
 use foundationdb::Database;
@@ -937,27 +939,42 @@ fn update_metrics(metrics: &StatusMetrics, status: &Value) {
 
 // ---- HTTP metrics server ----------------------------------------------------
 
-async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>) {
-    let app = axum::Router::new().route(
-        "/metrics",
-        get(move || {
-            let registry = Arc::clone(&registry);
-            async move {
-                let encoder = TextEncoder::new();
-                let mut buf = String::new();
-                encoder
-                    .encode_utf8(&registry.gather(), &mut buf)
-                    .expect("metrics encoding failed");
-                (
-                    [(
-                        axum::http::header::CONTENT_TYPE,
-                        "text/plain; version=0.0.4",
-                    )],
-                    buf,
-                )
-            }
-        }),
-    );
+async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>, ready: Arc<AtomicBool>) {
+    let app = axum::Router::new()
+        .route(
+            "/metrics",
+            get(move || {
+                let registry = Arc::clone(&registry);
+                async move {
+                    let encoder = TextEncoder::new();
+                    let mut buf = String::new();
+                    encoder
+                        .encode_utf8(&registry.gather(), &mut buf)
+                        .expect("metrics encoding failed");
+                    (
+                        [(
+                            axum::http::header::CONTENT_TYPE,
+                            "text/plain; version=0.0.4",
+                        )],
+                        buf,
+                    )
+                }
+            }),
+        )
+        .route("/healthz/live", get(|| async { StatusCode::OK }))
+        .route(
+            "/healthz/ready",
+            get(move || {
+                let ready = Arc::clone(&ready);
+                async move {
+                    if ready.load(Ordering::Relaxed) {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }
+            }),
+        );
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -1001,7 +1018,12 @@ async fn main() -> anyhow::Result<()> {
         scrape_interval_secs
     );
 
-    tokio::spawn(metrics_server(metrics_addr, Arc::clone(&registry)));
+    let ready = Arc::new(AtomicBool::new(false));
+    tokio::spawn(metrics_server(
+        metrics_addr,
+        Arc::clone(&registry),
+        Arc::clone(&ready),
+    ));
 
     let interval = Duration::from_secs(scrape_interval_secs);
     loop {
@@ -1011,6 +1033,7 @@ async fn main() -> anyhow::Result<()> {
                 update_metrics(&metrics, &status);
                 let elapsed = start.elapsed().as_secs_f64();
                 metrics.scrape_duration_seconds.set(elapsed);
+                ready.store(true, Ordering::Relaxed);
                 tracing::debug!("status scraped in {:.1}ms", elapsed * 1000.0);
             }
             Err(e) => {

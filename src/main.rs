@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use axum::routing::get;
 use prometheus::{Registry, TextEncoder};
 
@@ -23,6 +24,8 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
 
     let db = foundationdb::Database::from_path(&cluster_file)?;
+    // Separate handle used only by the health-check endpoint.
+    let health_db = foundationdb::Database::from_path(&cluster_file)?;
 
     let registry = Arc::new(Registry::new());
     let metrics = Arc::new(Metrics::new(&registry)?);
@@ -31,7 +34,11 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:9090".to_string())
         .parse()?;
 
-    tokio::spawn(metrics_server(metrics_addr, Arc::clone(&registry)));
+    tokio::spawn(metrics_server(
+        metrics_addr,
+        Arc::clone(&registry),
+        health_db,
+    ));
 
     let svc = GatewayServer::new(db, metrics);
     let auth_interceptor = AuthInterceptor::from_env();
@@ -76,27 +83,47 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>) {
-    let app = axum::Router::new().route(
-        "/metrics",
-        get(move || {
-            let registry = Arc::clone(&registry);
-            async move {
-                let encoder = TextEncoder::new();
-                let mut buf = String::new();
-                encoder
-                    .encode_utf8(&registry.gather(), &mut buf)
-                    .expect("metrics encoding failed");
-                (
-                    [(
-                        axum::http::header::CONTENT_TYPE,
-                        "text/plain; version=0.0.4",
-                    )],
-                    buf,
-                )
-            }
-        }),
-    );
+async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>, db: foundationdb::Database) {
+    let db = Arc::new(db);
+    let app = axum::Router::new()
+        .route(
+            "/metrics",
+            get(move || {
+                let registry = Arc::clone(&registry);
+                async move {
+                    let encoder = TextEncoder::new();
+                    let mut buf = String::new();
+                    encoder
+                        .encode_utf8(&registry.gather(), &mut buf)
+                        .expect("metrics encoding failed");
+                    (
+                        [(
+                            axum::http::header::CONTENT_TYPE,
+                            "text/plain; version=0.0.4",
+                        )],
+                        buf,
+                    )
+                }
+            }),
+        )
+        .route("/healthz/live", get(|| async { StatusCode::OK }))
+        .route(
+            "/healthz/ready",
+            get(move || {
+                let db = Arc::clone(&db);
+                async move {
+                    let result = async {
+                        let tr = db.create_trx()?;
+                        tr.get_read_version().await
+                    }
+                    .await;
+                    match result {
+                        Ok(_) => StatusCode::OK,
+                        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                }
+            }),
+        );
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

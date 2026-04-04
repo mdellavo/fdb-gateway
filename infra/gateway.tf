@@ -83,13 +83,19 @@ resource "kubernetes_deployment_v1" "gateway" {
           }
 
           liveness_probe {
-            tcp_socket { port = 50051 }
+            http_get {
+              path = "/healthz/live"
+              port = 9090
+            }
             initial_delay_seconds = 15
             period_seconds        = 20
           }
 
           readiness_probe {
-            tcp_socket { port = 50051 }
+            http_get {
+              path = "/healthz/ready"
+              port = 9090
+            }
             initial_delay_seconds = 5
             period_seconds        = 10
           }
@@ -207,11 +213,20 @@ resource "kubernetes_deployment_v1" "status_exporter" {
 
           liveness_probe {
             http_get {
-              path = "/metrics"
+              path = "/healthz/live"
               port = 9091
             }
             initial_delay_seconds = 15
             period_seconds        = 20
+          }
+
+          readiness_probe {
+            http_get {
+              path = "/healthz/ready"
+              port = 9091
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
           }
         }
 
