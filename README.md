@@ -29,6 +29,8 @@ cd python-client
 pip install -e .
 ```
 
+`FdbGatewayClient(address, *, credentials=None, token=None)` — `credentials` accepts a `grpc.ChannelCredentials` for TLS; `token` accepts a JWT string that is sent as `Authorization: Bearer <token>` on every call. See [TLS](#tls) and [JWT authentication](#jwt-authentication) under Development for details.
+
 ```python
 from fdb_gateway import FdbGatewayClient, Key, Value
 
@@ -104,7 +106,73 @@ async with AsyncFdbGatewayClient("localhost:50051") as client:
 |---|---|---|
 | `FDB_CLUSTER_FILE` | `/etc/foundationdb/fdb.cluster` | Path to FDB cluster file |
 | `LISTEN_ADDR` | `0.0.0.0:50051` | gRPC listen address |
+| `METRICS_ADDR` | `0.0.0.0:9090` | Prometheus `/metrics` HTTP listen address |
+| `TLS_CERT_FILE` | _(unset)_ | Path to TLS certificate PEM. Must be set together with `TLS_KEY_FILE` to enable TLS. |
+| `TLS_KEY_FILE` | _(unset)_ | Path to TLS private key PEM. |
+| `JWT_SECRET` | _(unset)_ | HS256 signing secret. When set, every gRPC call must carry `Authorization: Bearer <token>`. |
 | `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
+
+### TLS
+
+TLS is opt-in. Set both `TLS_CERT_FILE` and `TLS_KEY_FILE` to enable it; omit both for plaintext. Setting only one is an error.
+
+The server uses rustls, which requires certificates to include a Subject Alternative Name (SAN). Generate self-signed dev certs with the included script:
+
+```bash
+bash scripts/gen-dev-certs.sh
+# writes certs/ca.crt, certs/server.crt, certs/server.key  (certs/ is gitignored)
+```
+
+Start the gateway with TLS:
+
+```bash
+TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key cargo run
+```
+
+Connect from the Python client:
+
+```python
+import grpc
+from fdb_gateway import FdbGatewayClient
+
+creds = grpc.ssl_channel_credentials(open("certs/ca.crt", "rb").read())
+with FdbGatewayClient("localhost:50051", credentials=creds) as client:
+    ...
+```
+
+### JWT authentication
+
+JWT auth is opt-in. Set `JWT_SECRET` to enable it; leave it unset to allow unauthenticated access. When enabled, every gRPC call must include an `Authorization: Bearer <token>` metadata header. Tokens are validated as HS256 JWTs.
+
+Generate a dev token:
+
+```bash
+pip install PyJWT  # or: pip install -e 'python-client[dev]'
+JWT_SECRET=mysecret python scripts/gen-dev-token.py
+JWT_SECRET=mysecret python scripts/gen-dev-token.py --ttl 86400 --sub alice
+```
+
+Start the gateway with auth enabled:
+
+```bash
+JWT_SECRET=mysecret cargo run
+```
+
+Pass the token from the Python client:
+
+```python
+with FdbGatewayClient("localhost:50051", token="<jwt>") as client:
+    ...
+
+# TLS + JWT together
+creds = grpc.ssl_channel_credentials(open("certs/ca.crt", "rb").read())
+with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as client:
+    ...
+
+# Async client — same kwargs
+async with AsyncFdbGatewayClient("localhost:50051", token="<jwt>") as client:
+    ...
+```
 
 ### Building natively (macOS)
 
