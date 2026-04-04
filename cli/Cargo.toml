@@ -1,0 +1,19 @@
+[package]
+name = "fdb-gateway-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Command-line interface for fdb-gateway"
+
+[[bin]]
+name = "fdb-gateway-cli"
+path = "src/main.rs"
+
+[dependencies]
+fdb-gateway-client = { path = "../client" }
+tokio      = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
+clap       = { version = "4", features = ["derive", "env"] }
+anyhow     = "1"
+hex        = "0.4"
+humantime  = "2"
+serde_json = "1"
+futures    = "0.3"
