@@ -1,5 +1,6 @@
 node_modules/
 dist/
+docs/
 src/generated/
 *.js.map
 package-lock.json

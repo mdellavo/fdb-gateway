@@ -408,7 +408,7 @@ pre-commit install      # installs hooks into .git/hooks/pre-commit
 pre-commit run --all-files  # run manually against all files
 ```
 
-Hooks: **ruff** (Python lint + autofix), **ruff-format** (Python format), **rustfmt** (Rust format), **clippy** (Rust lint, `-D warnings`).
+Hooks: **ruff** (Python lint + autofix), **ruff-format** (Python format), **prettier** (TypeScript format), **eslint** (TypeScript lint), **rustfmt** (Rust format), **clippy** (Rust lint, `-D warnings`).
 
 ### Regenerating proto stubs
 
@@ -421,6 +421,29 @@ cd typescript-client && npm run generate
 ```
 
 Stubs are committed (`python-client/fdb_gateway/proto/` and `typescript-client/src/generated/`) — only regenerate after changing `proto/fdb_gateway.proto`.
+
+### Generating documentation
+
+**Rust** (rustdoc):
+
+```bash
+cargo doc --open                        # open in browser
+cargo doc --no-deps                     # skip dependency docs (faster)
+```
+
+Docs are written inline with TSDoc-style `///` comments and built into `target/doc/`.
+
+**TypeScript** (TypeDoc):
+
+```bash
+cd typescript-client
+npm run docs          # generate into typescript-client/docs/
+npm run docs -- --watch  # watch mode
+```
+
+TypeDoc reads `tsconfig.json` and emits HTML to `typescript-client/docs/`. The `docs/` directory is gitignored.
+
+**Python** — no doc generator is configured; the source files are annotated with docstrings readable with `help()` or any Python doc tool.
 
 ## fdbcli
 
