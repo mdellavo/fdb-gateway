@@ -18,25 +18,41 @@ import { Key, Value } from "./types";
 /**
  * A handle to a server-side FDB transaction.
  *
- * Obtain via `FdbGatewayClient.begin()`.  Use `commit()` or `rollback()` to
- * end the transaction, or use the client's `transactional()` helper which
- * handles retry on conflict automatically.
+ * Obtain via {@link FdbGatewayClient.begin}. The gateway holds the underlying
+ * FDB transaction; this object carries only the UUID used to reference it.
+ *
+ * Always end a transaction with {@link commit} or {@link rollback}. Using any
+ * data method after the transaction has ended rejects with an error.
+ *
+ * For automatic conflict retry, prefer {@link FdbGatewayClient.transactional}.
  *
  * @example
  * ```ts
+ * // Read-write transaction
  * const tr = await client.begin();
- * await tr.set([[Key.pack("ns", "k"), new Value("hello")]]);
+ * const [existing] = await tr.get([Key.pack("counter")]);
+ * const n = existing ? existing.bytes.readUInt32BE() : 0;
+ * await tr.set([[Key.pack("counter"), new Value(Buffer.from([n + 1]))]]);
  * await tr.commit();
  * ```
  */
 export class Transaction {
   private finished = false;
 
+  /**
+   * The server-assigned transaction ID (UUID).
+   *
+   * Exposed for logging and debugging; not needed for normal use.
+   */
+  readonly id: string;
+
   /** @internal */
   constructor(
     private readonly stub: ProtoClient,
-    readonly id: string,
-  ) {}
+    id: string,
+  ) {
+    this.id = id;
+  }
 
   private check(): Error | null {
     if (this.finished) {
@@ -48,9 +64,18 @@ export class Transaction {
   // ── Data operations ──────────────────────────────────────────────────────
 
   /**
-   * Fetch multiple keys in one round-trip.
+   * Fetch one or more keys in a single round-trip.
    *
-   * Returns an array aligned with `keys`: `null` means the key was not found.
+   * @param keys - Keys to look up. May be empty (returns `[]`).
+   * @returns A `Promise` resolving to an array aligned with `keys`. Each
+   *   element is the corresponding `Value`, or `null` if the key does not exist.
+   * @throws If the transaction has already been committed or rolled back.
+   *
+   * @example
+   * ```ts
+   * const [name, age] = await tr.get([Key.pack("user", "name"), Key.pack("user", "age")]);
+   * if (name !== null) console.log(name.toString());
+   * ```
    */
   get(keys: Key[]): Promise<Array<Value | null>> {
     const err = this.check();
@@ -73,7 +98,15 @@ export class Transaction {
     });
   }
 
-  /** Write multiple key-value pairs within this transaction. */
+  /**
+   * Write one or more key-value pairs within this transaction.
+   *
+   * Writes are buffered on the server and applied atomically when the
+   * transaction commits.
+   *
+   * @param entries - `[Key, Value]` pairs to write.
+   * @throws If the transaction has already been committed or rolled back.
+   */
   set(entries: Array<[Key, Value]>): Promise<void> {
     const err = this.check();
     if (err) return Promise.reject(err);
@@ -96,7 +129,14 @@ export class Transaction {
     });
   }
 
-  /** Delete multiple keys within this transaction. */
+  /**
+   * Delete one or more keys within this transaction.
+   *
+   * Deleting a key that does not exist is a no-op.
+   *
+   * @param keys - Keys to remove.
+   * @throws If the transaction has already been committed or rolled back.
+   */
   delete(keys: Key[]): Promise<void> {
     const err = this.check();
     if (err) return Promise.reject(err);
@@ -115,15 +155,30 @@ export class Transaction {
   }
 
   /**
-   * Stream key-value pairs in `[low, high)`.
+   * Stream key-value pairs in the range `[low, high)`.
    *
-   * Returns an `AsyncIterable` that transparently flattens server pages.
+   * Returns an `AsyncIterable` that yields `[Key, Value]` pairs in order. The
+   * server sends results in pages; pages are flattened transparently so callers
+   * see a continuous stream.
+   *
+   * @param low - Inclusive lower bound.
+   * @param high - Exclusive upper bound. Use `Key.pack(prefix + "\x00")` to
+   *   cover all keys under a prefix.
+   * @param opts.limit - Maximum number of pairs to return (`0` = no limit).
+   * @param opts.descending - When `true`, iterate from `high` toward `low`.
+   * @param opts.pageSize - Server-side page size hint (`0` = server default).
+   * @throws If the transaction has already been committed or rolled back.
    *
    * @example
    * ```ts
+   * const low  = Key.pack("users");
+   * const high = Key.pack("users\x00");
+   *
    * for await (const [key, value] of tr.getRange(low, high)) {
-   *   console.log(key.unpack(), value.toString());
+   *   const [, id, field] = key.unpack();
+   *   console.log(id, field, value.toString());
    * }
+   * await tr.commit();
    * ```
    */
   getRange(
@@ -200,7 +255,14 @@ export class Transaction {
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
-  /** Commit the transaction. */
+  /**
+   * Commit the transaction, making all writes permanent.
+   *
+   * After `commit()` resolves the transaction is finished; calling any method
+   * on it will reject. If FDB detects a conflict with a concurrent transaction
+   * the returned promise rejects with a gRPC `ABORTED` error — use
+   * {@link FdbGatewayClient.transactional} to retry automatically.
+   */
   commit(): Promise<void> {
     const err = this.check();
     if (err) return Promise.reject(err);
@@ -216,7 +278,13 @@ export class Transaction {
     });
   }
 
-  /** Roll back the transaction. Safe to call if already committed. */
+  /**
+   * Roll back the transaction, discarding all pending writes.
+   *
+   * Safe to call on an already-finished transaction — resolves immediately
+   * without making a network call. Useful in `finally` blocks or error
+   * handlers where you're unsure whether `commit()` was called.
+   */
   rollback(): Promise<void> {
     if (this.finished) return Promise.resolve();
     this.finished = true;

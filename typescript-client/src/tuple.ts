@@ -1,13 +1,34 @@
 /**
  * Minimal implementation of the FoundationDB tuple layer encoding.
  *
- * Supports the types used as FDB key components:
- *   null, Buffer/Uint8Array (bytes), string (UTF-8), number (safe integer),
- *   bigint, boolean, and nested arrays (sub-tuples).
+ * FDB tuple encoding produces byte strings that sort in the same order as
+ * their logical contents, making them ideal for composite keys.
  *
- * Reference: https://github.com/apple/foundationdb/blob/main/design/tuple.md
+ * Supported type codes (per the [FDB tuple spec]):
+ * - `null` → `0x00`
+ * - `Buffer` / `Uint8Array` (bytes) → `0x01` + null-escaped bytes + `0x00`
+ * - `string` (UTF-8) → `0x02` + null-escaped UTF-8 + `0x00`
+ * - `bigint` (integer) → `0x0c`–`0x1c` range with ones-complement encoding
+ * - `number` (safe integer) → encoded as `bigint`
+ * - `number` (float / non-integer) → `0x21` (double) + 8-byte XOR-transformed IEEE-754
+ * - `boolean` → `0x26` (false) / `0x27` (true)
+ *
+ * [FDB tuple spec]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
  */
 
+/**
+ * A single component that can appear in an FDB tuple key.
+ *
+ * | TypeScript type | FDB encoding |
+ * |---|---|
+ * | `null` | null byte |
+ * | `Buffer` / `Uint8Array` | byte string (null-escaped) |
+ * | `string` | UTF-8 string (null-escaped) |
+ * | `number` (integer) | variable-length big-endian integer |
+ * | `bigint` | variable-length big-endian integer |
+ * | `number` (float) | 8-byte IEEE-754 double |
+ * | `boolean` | single-byte code |
+ */
 export type TupleItem =
   | null
   | Buffer
@@ -35,11 +56,11 @@ function escapeBytes(buf: Buffer): Buffer {
   let start = 0;
   for (let i = 0; i < buf.length; i++) {
     if (buf[i] === 0x00) {
-      parts.push(buf.slice(start, i), Buffer.from([0xff, 0x00]));
+      parts.push(buf.subarray(start, i), Buffer.from([0xff, 0x00]));
       start = i + 1;
     }
   }
-  parts.push(buf.slice(start));
+  parts.push(buf.subarray(start));
   return Buffer.concat(parts);
 }
 
@@ -139,7 +160,25 @@ function encodeItem(item: TupleItem, out: Buffer[]): void {
   throw new TypeError(`Unsupported tuple item type: ${typeof item}`);
 }
 
-/** Encode a tuple (array of items) into a Buffer. */
+/**
+ * Encode a tuple of items into a single `Buffer` using the FDB tuple layer.
+ *
+ * The resulting bytes sort lexicographically in the same order as the logical
+ * tuple values, which is what makes FDB tuple encoding useful for keys.
+ *
+ * @param items - Ordered list of {@link TupleItem} values to encode.
+ * @returns A `Buffer` containing the encoded bytes.
+ * @throws {RangeError} If an integer is too large to encode (> 8 bytes).
+ * @throws {TypeError} If an unsupported item type is encountered.
+ *
+ * @example
+ * ```ts
+ * import { packTuple } from "fdb-gateway-client";
+ *
+ * const buf = packTuple(["users", 42n, "name"]);
+ * // Equivalent to Key.pack("users", 42n, "name").packed
+ * ```
+ */
 export function packTuple(items: TupleItem[]): Buffer {
   const parts: Buffer[] = [];
   for (const item of items) {
@@ -148,7 +187,26 @@ export function packTuple(items: TupleItem[]): Buffer {
   return Buffer.concat(parts);
 }
 
-/** Decode a FDB-tuple-encoded Buffer into an array of items. */
+/**
+ * Decode a FDB-tuple-encoded `Buffer` back into an array of {@link TupleItem} values.
+ *
+ * This is the inverse of {@link packTuple}. Bytes types are returned as
+ * `Buffer`; integers as `bigint`; strings as `string`; booleans as `boolean`;
+ * null markers as `null`; floats/doubles as `number`.
+ *
+ * @param buf - A buffer previously produced by {@link packTuple} (or an FDB
+ *   tuple-encoded key received from the gateway).
+ * @returns The decoded tuple items in order.
+ * @throws {Error} If the buffer contains an unrecognised type code.
+ *
+ * @example
+ * ```ts
+ * import { packTuple, unpackTuple } from "fdb-gateway-client";
+ *
+ * const buf = packTuple(["users", 42n, true]);
+ * const items = unpackTuple(buf); // ["users", 42n, true]
+ * ```
+ */
 export function unpackTuple(buf: Buffer): TupleItem[] {
   const result: TupleItem[] = [];
   let i = 0;
@@ -216,7 +274,7 @@ export function unpackTuple(buf: Buffer): TupleItem[] {
     }
 
     if (code === FLOAT_CODE) {
-      const raw = Buffer.from(buf.slice(i + 1, i + 5));
+      const raw = Buffer.from(buf.subarray(i + 1, i + 5));
       if (raw[0] & 0x80) {
         raw[0] ^= 0x80;
       } else {
@@ -228,7 +286,7 @@ export function unpackTuple(buf: Buffer): TupleItem[] {
     }
 
     if (code === DOUBLE_CODE) {
-      const raw = Buffer.from(buf.slice(i + 1, i + 9));
+      const raw = Buffer.from(buf.subarray(i + 1, i + 9));
       if (raw[0] & 0x80) {
         raw[0] ^= 0x80;
       } else {

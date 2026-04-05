@@ -120,7 +120,14 @@ export class PipelineBuilder {
     return this;
   }
 
-  /** Add a `getRange` command: collect all pairs in `[low, high)`. */
+  /**
+   * Add a `getRange` command: collect all pairs in `[low, high)`.
+   *
+   * @param low - Inclusive lower bound.
+   * @param high - Exclusive upper bound.
+   * @param opts.limit - Maximum pairs to return (`0` = no limit).
+   * @param opts.descending - Iterate from `high` toward `low` when `true`.
+   */
   getRange(
     low: Key,
     high: Key,

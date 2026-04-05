@@ -1,38 +1,95 @@
 import { packTuple, type TupleItem, unpackTuple } from "./tuple";
 
 /**
- * A FoundationDB key represented as FDB tuple-packed bytes.
+ * A FoundationDB key encoded with the [FDB tuple layer].
  *
- * Create from tuple components:
- *   `Key.pack("users", 42n, "name")`
+ * Keys are opaque byte strings from the gateway's perspective. Using the FDB
+ * tuple layer ensures components sort in their natural order — string, integer,
+ * boolean, bytes, and `null` all sort correctly relative to each other and
+ * relative to keys that share a common prefix.
  *
- * Create from raw packed bytes:
- *   `new Key(buffer)`
+ * [FDB tuple layer]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
  *
- * Inspect components:
- *   `key.unpack()  // → ["users", 42n, "name"]`
+ * ### Creating keys
+ *
+ * From tuple components (most common):
+ * ```ts
+ * const key = Key.pack("users", 42n, "name");
+ * ```
+ *
+ * From raw packed bytes (e.g. a key returned by the gateway):
+ * ```ts
+ * const key = new Key(someBuffer);
+ * ```
+ *
+ * ### Range boundaries
+ *
+ * Append `"\x00"` to a prefix string to produce an exclusive upper bound that
+ * covers all keys under that prefix:
+ * ```ts
+ * const low  = Key.pack("users");       // inclusive lower bound
+ * const high = Key.pack("users\x00");   // exclusive upper bound
+ * ```
  */
 export class Key {
+  /** The raw FDB-tuple-encoded bytes. */
   readonly packed: Buffer;
 
+  /**
+   * Wrap pre-encoded key bytes.
+   *
+   * Prefer {@link Key.pack} for new keys. Use this constructor only when you
+   * already have tuple-packed bytes (e.g. from a `getRange` result).
+   *
+   * @param packed - Pre-encoded tuple bytes. `Uint8Array` is copied into a
+   *   `Buffer` if necessary.
+   */
   constructor(packed: Buffer | Uint8Array) {
     this.packed = Buffer.isBuffer(packed) ? packed : Buffer.from(packed);
   }
 
-  /** Encode tuple components into a Key using the FDB tuple layer. */
+  /**
+   * Encode one or more tuple components into a `Key`.
+   *
+   * Accepts any mix of {@link TupleItem} types: `string`, `bigint`, `number`,
+   * `boolean`, `Buffer` / `Uint8Array`, and `null`.
+   *
+   * @param items - Tuple components in the desired key order.
+   * @returns A new `Key` whose `packed` bytes are the tuple encoding.
+   *
+   * @example
+   * ```ts
+   * Key.pack("users", 42n, "profile")
+   * Key.pack("metrics", Date.now())
+   * Key.pack(null)   // null marker
+   * ```
+   */
   static pack(...items: TupleItem[]): Key {
     return new Key(packTuple(items));
   }
 
-  /** Decode this key's packed bytes back to tuple components. */
+  /**
+   * Decode this key's packed bytes back into tuple components.
+   *
+   * @returns The decoded components in the same order they were passed to
+   *   {@link Key.pack}. Integer components are returned as `bigint`.
+   *
+   * @example
+   * ```ts
+   * const key = Key.pack("users", 42n);
+   * key.unpack(); // ["users", 42n]
+   * ```
+   */
   unpack(): TupleItem[] {
     return unpackTuple(this.packed);
   }
 
+  /** Returns a hex representation of the packed bytes, e.g. `Key(02757365727300)`. */
   toString(): string {
     return `Key(${this.packed.toString("hex")})`;
   }
 
+  /** Returns `true` if `other` has identical packed bytes. */
   equals(other: Key): boolean {
     return this.packed.equals(other.packed);
   }
@@ -40,10 +97,34 @@ export class Key {
 
 /**
  * A raw byte value stored in FoundationDB.
+ *
+ * `Value` is intentionally untyped — the gateway stores and returns bytes
+ * without interpretation. Encode and decode application-level types yourself
+ * (JSON, protobuf, big-endian integers, etc.).
+ *
+ * @example
+ * ```ts
+ * // String shorthand — encoded as UTF-8
+ * const v1 = new Value("hello");
+ *
+ * // Raw bytes
+ * const buf = Buffer.allocUnsafe(8);
+ * buf.writeBigInt64BE(42n);
+ * const v2 = new Value(buf);
+ *
+ * // Read back
+ * console.log(v1.toString());            // "hello"
+ * console.log(v2.bytes.readBigInt64BE()); // 42n
+ * ```
  */
 export class Value {
+  /** The raw bytes stored in / retrieved from FoundationDB. */
   readonly bytes: Buffer;
 
+  /**
+   * @param bytes - The value contents. A `string` is encoded as UTF-8. A
+   *   `Uint8Array` is copied into a `Buffer`. A `Buffer` is used as-is.
+   */
   constructor(bytes: Buffer | Uint8Array | string) {
     if (typeof bytes === "string") {
       this.bytes = Buffer.from(bytes, "utf8");
@@ -54,11 +135,16 @@ export class Value {
     }
   }
 
-  /** Interpret the value as a UTF-8 string. */
+  /**
+   * Decode the bytes as a string.
+   *
+   * @param encoding - Node.js `BufferEncoding`. Defaults to `"utf8"`.
+   */
   toString(encoding: BufferEncoding = "utf8"): string {
     return this.bytes.toString(encoding);
   }
 
+  /** Returns `true` if `other` has identical bytes. */
   equals(other: Value): boolean {
     return this.bytes.equals(other.bytes);
   }
