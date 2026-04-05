@@ -1,5 +1,7 @@
 use bytes::Bytes;
 
+use crate::tuple::{FromBytes, ToBytes, UnpackError};
+
 /// Opaque key bytes sent to and received from the gateway unchanged.
 ///
 /// The gateway stores and sorts keys lexicographically without interpreting
@@ -46,6 +48,55 @@ impl Key {
     /// Consume the key and return the underlying [`Bytes`].
     pub fn into_bytes(self) -> Bytes {
         self.0
+    }
+
+    /// Encode a tuple value as a key using the [FDB tuple layer].
+    ///
+    /// This is the primary way to build composite keys. Pass a Rust tuple
+    /// whose elements implement [`crate::tuple::ToBytes`].
+    ///
+    /// [FDB tuple layer]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use fdb_gateway_client::Key;
+    ///
+    /// let key = Key::from_tuple(("users", 42i64, "profile"));
+    ///
+    /// // Range: all keys under "users/"
+    /// let low  = Key::from_tuple(("users",));
+    /// let high = Key::from_tuple(("users\x00",));
+    /// assert!(low.as_bytes() < high.as_bytes());
+    /// ```
+    pub fn from_tuple<T: ToBytes>(value: T) -> Self {
+        Key(Bytes::from(crate::tuple::pack(value)))
+    }
+
+    /// Decode this key's bytes using the [FDB tuple layer].
+    ///
+    /// The type `T` must implement [`crate::tuple::FromBytes`]. All bytes must
+    /// be consumed; extra trailing bytes return an error.
+    ///
+    /// [FDB tuple layer]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::tuple::UnpackError`] if the bytes do not match `T` or
+    /// are malformed.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use fdb_gateway_client::Key;
+    ///
+    /// let key = Key::from_tuple(("users", 42i64));
+    /// let (ns, id): (String, i64) = key.unpack_tuple().unwrap();
+    /// assert_eq!(ns, "users");
+    /// assert_eq!(id, 42);
+    /// ```
+    pub fn unpack_tuple<T: FromBytes>(&self) -> Result<T, UnpackError> {
+        crate::tuple::unpack(&self.0)
     }
 }
 

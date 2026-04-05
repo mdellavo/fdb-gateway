@@ -155,11 +155,29 @@
 //! # }
 //! ```
 //!
-//! ## Key encoding
+//! ## Key encoding — tuple layer
 //!
-//! [`Key`] is raw bytes. The gateway sorts and stores keys lexicographically
-//! without interpreting their contents. Use any encoding that preserves your
-//! desired sort order — the [FDB tuple layer] is a common choice.
+//! The [`mod@tuple`] module implements the [FDB tuple layer]: a byte encoding that
+//! preserves lexicographic sort order across mixed types. Use
+//! [`Key::from_tuple`] to build keys and [`Key::unpack_tuple`] to decode them.
+//!
+//! ```
+//! use fdb_gateway_client::Key;
+//!
+//! // Build a composite key
+//! let key = Key::from_tuple(("users", 42i64, "email"));
+//!
+//! // Decode it back
+//! let (ns, id, field): (String, i64, String) = key.unpack_tuple().unwrap();
+//! assert_eq!((ns.as_str(), id, field.as_str()), ("users", 42, "email"));
+//!
+//! // Range covering all keys under "users/"
+//! let low  = Key::from_tuple(("users",));
+//! let high = Key::from_tuple(("users\x00",));
+//! ```
+//!
+//! See the [`mod@tuple`] module docs for the full list of supported types and
+//! standalone [`tuple::pack`] / [`tuple::unpack`] functions.
 //!
 //! [FDB tuple layer]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
 //!
@@ -186,6 +204,7 @@ pub mod client;
 pub mod error;
 pub mod pipeline;
 pub mod transaction;
+pub mod tuple;
 pub mod types;
 
 mod interceptor;
