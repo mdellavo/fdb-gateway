@@ -197,39 +197,45 @@ fdb-gateway-client = { path = "client" }
 
 ```rust
 use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value, RangeOptions};
+use futures::StreamExt;
 
 #[tokio::main]
 async fn main() -> fdb_gateway_client::Result<()> {
     let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
 
-    // Write
+    // Write — tuple keys sort correctly across all component types
     let mut tr = client.begin().await?;
-    tr.set(&[(Key::from("users/42/name"), Value::from("Alice"))]).await?;
+    tr.set(&[
+        (Key::from_tuple(("users", 42i64, "name")), Value::from("Alice")),
+        (Key::from_tuple(("users", 42i64, "age")),  Value::from("30")),
+    ]).await?;
     tr.commit().await?;
 
     // Read
     let mut tr = client.begin().await?;
-    let vals = tr.get(&[Key::from("users/42/name")]).await?;
+    let vals = tr.get(&[Key::from_tuple(("users", 42i64, "name"))]).await?;
     println!("{:?}", vals[0]); // Some(Value("Alice"))
     tr.commit().await?;
 
-    // Range scan
+    // Range scan over all keys under ("users",)
     let mut tr = client.begin().await?;
     let mut stream = tr.get_range(
-        Key::from("users/"),
-        Key::from("users0"),  // \x00 after prefix
+        Key::from_tuple(("users",)),
+        Key::from_tuple(("users\x00",)),
         RangeOptions::default(),
-    );
-    while let Some((key, val)) = stream.next().await? {
-        println!("{:?} = {:?}", key, val);
+    ).await?;
+    while let Some(item) = stream.next().await {
+        let (key, val) = item?;
+        let (_, id, field): (String, i64, String) = key.unpack_tuple().unwrap();
+        println!("{id}/{field} = {}", val.as_bytes().escape_ascii());
     }
     tr.commit().await?;
 
     // Pipeline — one round-trip
     let results = client
         .pipeline()
-        .set(&[(Key::from("k1"), Value::from("v1"))])
-        .get(&[Key::from("k1")])
+        .set(&[(Key::from_tuple(("k1",)), Value::from("v1"))])
+        .get(&[Key::from_tuple(("k1",))])
         .execute()
         .await?;
 
@@ -241,10 +247,35 @@ async fn main() -> fdb_gateway_client::Result<()> {
 
 ```rust
 client.transactional(|mut tr| async move {
-    tr.set(&[(Key::from("counter"), Value::from(&[1u8][..]))]).await?;
+    tr.set(&[(Key::from_tuple(("counter",)), Value::from("1"))]).await?;
     tr.commit().await
 }).await?;
 ```
+
+**Key encoding — tuple layer:**
+
+`Key::from_tuple` encodes a Rust tuple with the [FDB tuple layer](https://github.com/apple/foundationdb/blob/main/design/tuple.md), producing bytes that sort correctly for prefix scans and range queries. `Key::unpack_tuple` is the inverse.
+
+```rust
+use fdb_gateway_client::Key;
+
+// Composite key from any mix of types
+let key = Key::from_tuple(("users", 42i64, "profile"));
+
+// Decode back to typed components
+let (ns, id, field): (String, i64, String) = key.unpack_tuple().unwrap();
+
+// Range: all keys under ("metrics", 2024)
+let low  = Key::from_tuple(("metrics", 2024i64));
+let high = Key::from_tuple(("metrics", 2025i64));
+
+// Standalone pack/unpack via the tuple module
+use fdb_gateway_client::tuple;
+let bytes = tuple::pack(("events", 42i64, true));
+let (ns, id, flag): (String, i64, bool) = tuple::unpack(&bytes).unwrap();
+```
+
+Supported component types: `&str`/`String`, `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, `bool`, `&[u8]`/`Vec<u8>`, and nested tuples up to 13 elements. Raw byte keys are still accepted via `Key::from(bytes)`.
 
 **Sync wrapper** (for non-async contexts):
 
@@ -253,7 +284,7 @@ use fdb_gateway_client::{FdbGatewayClient, Key, Value};
 
 let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
 let mut tr = client.begin().unwrap();
-tr.set(&[(Key::from("k"), Value::from("v"))]).unwrap();
+tr.set(&[(Key::from_tuple(("k",)), Value::from("v"))]).unwrap();
 tr.commit().unwrap();
 ```
 

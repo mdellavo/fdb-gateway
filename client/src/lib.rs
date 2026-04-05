@@ -35,17 +35,17 @@
 //!
 //! let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
 //!
-//! // Write
+//! // Write — tuple keys sort correctly across all component types
 //! let mut tr = client.begin().await?;
 //! tr.set(&[
-//!     (Key::from("users/42/name"), Value::from("Alice")),
-//!     (Key::from("users/42/age"),  Value::from("30")),
+//!     (Key::from_tuple(("users", 42i64, "name")), Value::from("Alice")),
+//!     (Key::from_tuple(("users", 42i64, "age")),  Value::from("30")),
 //! ]).await?;
 //! tr.commit().await?;
 //!
 //! // Read
 //! let mut tr = client.begin().await?;
-//! let vals = tr.get(&[Key::from("users/42/name")]).await?;
+//! let vals = tr.get(&[Key::from_tuple(("users", 42i64, "name"))]).await?;
 //! println!("{:?}", vals[0]); // Some(Value("Alice"))
 //! tr.commit().await?;
 //! # Ok(())
@@ -66,13 +66,15 @@
 //! let mut tr = client.begin().await?;
 //!
 //! let mut stream = tr.get_range(
-//!     Key::from("users/"),
-//!     Key::from("users0"),  // exclusive upper bound
+//!     Key::from_tuple(("users",)),
+//!     Key::from_tuple(("users\x00",)),  // exclusive upper bound
 //!     RangeOptions { limit: 100, ..Default::default() },
 //! ).await?;
 //!
-//! while let Some((key, val)) = stream.next().await.transpose()? {
-//!     println!("{:?} = {:?}", key, val);
+//! while let Some(item) = stream.next().await {
+//!     let (key, val) = item?;
+//!     let (_, id, field): (String, i64, String) = key.unpack_tuple().unwrap();
+//!     println!("{id}/{field} = {:?}", val);
 //! }
 //! tr.commit().await?;
 //! # Ok(())
@@ -94,9 +96,9 @@
 //!
 //! let results = client
 //!     .pipeline()
-//!     .set(&[(Key::from("k1"), Value::from("v1")),
-//!            (Key::from("k2"), Value::from("v2"))])
-//!     .get(&[Key::from("k1"), Key::from("k2")])
+//!     .set(&[(Key::from_tuple(("k1",)), Value::from("v1")),
+//!            (Key::from_tuple(("k2",)), Value::from("v2"))])
+//!     .get(&[Key::from_tuple(("k1",)), Key::from_tuple(("k2",))])
 //!     .execute()
 //!     .await?;
 //!
@@ -123,7 +125,7 @@
 //! let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
 //!
 //! client.transactional(|mut tr| async move {
-//!     tr.set(&[(Key::from("counter"), Value::from("1"))]).await?;
+//!     tr.set(&[(Key::from_tuple(("counter",)), Value::from("1"))]).await?;
 //!     tr.commit().await
 //! }).await?;
 //! # Ok(())
@@ -142,13 +144,13 @@
 //! // TLS only
 //! let client = AsyncFdbGatewayClient::connect_tls(
 //!     "https://gateway.example.com:50051",
-//!     include_bytes!("../../certs/ca.crt"),
+//!     b"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
 //! ).await?;
 //!
 //! // TLS + JWT
 //! let client = AsyncFdbGatewayClient::connect_tls(
 //!     "https://gateway.example.com:50051",
-//!     include_bytes!("../../certs/ca.crt"),
+//!     b"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
 //! ).await?
 //! .with_token("eyJhbGci...");
 //! # Ok(())
@@ -189,11 +191,11 @@
 //! let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
 //!
 //! let mut tr = client.begin().unwrap();
-//! tr.set(&[(Key::from("hello"), Value::from("world"))]).unwrap();
+//! tr.set(&[(Key::from_tuple(("hello",)), Value::from("world"))]).unwrap();
 //! tr.commit().unwrap();
 //!
 //! let mut tr = client.begin().unwrap();
-//! let vals = tr.get(&[Key::from("hello")]).unwrap();
+//! let vals = tr.get(&[Key::from_tuple(("hello",))]).unwrap();
 //! assert_eq!(vals[0], Some(Value::from("world")));
 //! tr.commit().unwrap();
 //! ```

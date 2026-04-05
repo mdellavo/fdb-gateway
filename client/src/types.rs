@@ -12,12 +12,27 @@ use crate::tuple::{FromBytes, ToBytes, UnpackError};
 ///
 /// # Constructing keys
 ///
-/// `Key` implements `From` for `&str`, `&[u8]`, `Vec<u8>`, and `bytes::Bytes`:
+/// Use [`Key::from_tuple`] to build composite keys from typed components — the
+/// resulting bytes sort correctly for prefix scans and range queries:
 ///
 /// ```
 /// use fdb_gateway_client::Key;
 ///
-/// let k1 = Key::from("users/42/name");
+/// let key = Key::from_tuple(("users", 42i64, "name"));
+///
+/// // Range: all keys under ("users",)
+/// let low  = Key::from_tuple(("users",));
+/// let high = Key::from_tuple(("users\x00",));
+/// assert!(low.as_bytes() < high.as_bytes());
+/// ```
+///
+/// `Key` also implements `From` for raw bytes when you already have
+/// pre-encoded data:
+///
+/// ```
+/// use fdb_gateway_client::Key;
+///
+/// let k1 = Key::from("raw-string-key");
 /// let k2 = Key::from(b"binary\x00key".as_slice());
 /// let k3 = Key::from(vec![0x01, 0x02, 0x03]);
 /// ```
