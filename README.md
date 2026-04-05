@@ -5,7 +5,7 @@ A gRPC gateway for [FoundationDB](https://www.foundationdb.org/) written in Rust
 ## How it works
 
 ```
-Python client  ──gRPC──►  fdb-gateway (Rust)  ──FDB C API──►  FoundationDB
+TypeScript/Python/Rust client  ──gRPC──►  fdb-gateway (Rust)  ──FDB C API──►  FoundationDB
 ```
 
 The gateway holds server-side FDB transactions identified by UUID. Clients open a transaction, perform reads/writes using that ID, then commit or roll back. Keys use [FDB tuple encoding](https://github.com/apple/foundationdb/blob/main/design/tuple.md) for lexicographic ordering — the gateway treats them as opaque bytes.
@@ -22,14 +22,90 @@ docker-compose up
 
 The gateway listens on `localhost:50051`.
 
-## Python client
+## Clients
+
+Three client libraries are provided. All support the same feature set: transactions, range scans, pipeline (batch) transactions, TLS, and JWT auth.
+
+### TypeScript / Node.js
+
+```bash
+cd typescript-client
+npm install
+```
+
+```typescript
+import { FdbGatewayClient, Key, Value } from "fdb-gateway-client";
+
+const client = FdbGatewayClient.connect("localhost:50051");
+
+// Write
+const tr = await client.begin();
+await tr.set([
+  [Key.pack("users", 42, "name"), new Value("Alice")],
+  [Key.pack("users", 42, "age"),  new Value("30")],
+]);
+await tr.commit();
+
+// Read
+const tr2 = await client.begin();
+const [name] = await tr2.get([Key.pack("users", 42, "name")]);
+await tr2.commit();
+console.log(name?.toString()); // "Alice"
+
+// Range scan
+const tr3 = await client.begin();
+for await (const [key, val] of tr3.getRange(Key.pack("users"), Key.pack("users\x00"))) {
+  console.log(key.unpack(), val.toString());
+}
+await tr3.commit();
+
+client.close();
+```
+
+**`transactional` helper** — commits on success, rolls back on error, retries on FDB conflict:
+
+```typescript
+await client.transactional(async (tr) => {
+  const [val] = await tr.get([Key.pack("counter")]);
+  const n = val ? parseInt(val.toString()) : 0;
+  await tr.set([[Key.pack("counter"), new Value(String(n + 1))]]);
+  await tr.commit();
+});
+```
+
+**Pipeline** — bundle multiple operations into a single round-trip:
+
+```typescript
+const results = await client
+  .pipeline()
+  .set([[Key.pack("k1"), new Value("v1")], [Key.pack("k2"), new Value("v2")]])
+  .get([Key.pack("k1"), Key.pack("k2")])
+  .execute(); // implicit commit
+
+// results[0].kind === "set"
+// results[1].kind === "get", results[1].values[0]?.toString() === "v1"
+// results[2].kind === "commit"
+```
+
+**TLS + JWT:**
+
+```typescript
+import * as fs from "fs";
+
+const client = FdbGatewayClient.connect("localhost:50051", {
+  tlsCa: fs.readFileSync("certs/ca.crt"),
+  token: "<jwt>",
+});
+```
+
+### Python
 
 ```bash
 cd python-client
 pip install -e .
 ```
 
-`FdbGatewayClient(address, *, credentials=None, token=None)` — `credentials` accepts a `grpc.ChannelCredentials` for TLS; `token` accepts a JWT string that is sent as `Authorization: Bearer <token>` on every call. See [TLS](#tls) and [JWT authentication](#jwt-authentication) under Development for details.
+`FdbGatewayClient(address, *, credentials=None, token=None)` — `credentials` accepts a `grpc.ChannelCredentials` for TLS; `token` accepts a JWT string sent as `Authorization: Bearer <token>` on every call.
 
 ```python
 from fdb_gateway import FdbGatewayClient, Key, Value
@@ -52,22 +128,17 @@ with FdbGatewayClient("localhost:50051") as client:
     with client.start_transaction() as tr:
         for key, val in tr.get_range(Key(["users"]), Key(["users\x00"])):
             print(key, val.value)
+
+    # Pipeline — one round-trip for multiple operations
+    results = client.pipeline() \
+        .set([(Key(["k1"]), Value(b"v1")), (Key(["k2"]), Value(b"v2"))]) \
+        .get([Key(["k1"]), Key(["k2"])]) \
+        .execute()
 ```
 
-### `Key` and `Value`
-
-`Key` is a `list` subclass whose elements can be `str`, `int`, `float`, `bytes`, `bool`, `uuid.UUID`, or `None`. Components are packed with `fdb.tuple.pack()` so keys sort correctly without any server-side knowledge of their structure.
-
-`Value` wraps raw bytes in a `.value` attribute.
-
-### Context manager and `@transactional`
+**`@transactional`** — creates a transaction, commits, retries on FDB conflict:
 
 ```python
-# Context manager — commits on success, rolls back on exception
-with client.start_transaction() as tr:
-    tr.set([(Key(["k"]), Value(b"v"))])
-
-# @transactional — creates a transaction, commits, retries on FDB conflict
 @client.transactional
 def increment(tr, key):
     result = tr.get([key])[0][1]
@@ -83,7 +154,7 @@ def write_two(tr, ns):
     increment(tr, Key([ns, "b"]))
 ```
 
-### Async client
+**Async client:**
 
 ```python
 from fdb_gateway import AsyncFdbGatewayClient, Key, Value
@@ -96,6 +167,104 @@ async with AsyncFdbGatewayClient("localhost:50051") as client:
     async with await client.start_transaction() as tr:
         async for key, val in tr.get_range(Key(["prefix"]), Key(["prefix\x00"])):
             print(key, val.value)
+
+    # Async pipeline
+    results = await client.pipeline() \
+        .set([(Key(["k"]), Value(b"v"))]) \
+        .get([Key(["k"])]) \
+        .execute()
+```
+
+**TLS + JWT:**
+
+```python
+import grpc
+from fdb_gateway import FdbGatewayClient
+
+creds = grpc.ssl_channel_credentials(open("certs/ca.crt", "rb").read())
+with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as client:
+    ...
+```
+
+### Rust
+
+Add to `Cargo.toml`:
+
+```toml
+[dependencies]
+fdb-gateway-client = { path = "client" }
+```
+
+```rust
+use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value, RangeOptions};
+
+#[tokio::main]
+async fn main() -> fdb_gateway_client::Result<()> {
+    let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+
+    // Write
+    let mut tr = client.begin().await?;
+    tr.set(&[(Key::from("users/42/name"), Value::from("Alice"))]).await?;
+    tr.commit().await?;
+
+    // Read
+    let mut tr = client.begin().await?;
+    let vals = tr.get(&[Key::from("users/42/name")]).await?;
+    println!("{:?}", vals[0]); // Some(Value("Alice"))
+    tr.commit().await?;
+
+    // Range scan
+    let mut tr = client.begin().await?;
+    let mut stream = tr.get_range(
+        Key::from("users/"),
+        Key::from("users0"),  // \x00 after prefix
+        RangeOptions::default(),
+    );
+    while let Some((key, val)) = stream.next().await? {
+        println!("{:?} = {:?}", key, val);
+    }
+    tr.commit().await?;
+
+    // Pipeline — one round-trip
+    let results = client
+        .pipeline()
+        .set(&[(Key::from("k1"), Value::from("v1"))])
+        .get(&[Key::from("k1")])
+        .execute()
+        .await?;
+
+    Ok(())
+}
+```
+
+**`transactional` helper** — retries on FDB conflict:
+
+```rust
+client.transactional(|mut tr| async move {
+    tr.set(&[(Key::from("counter"), Value::from(&[1u8][..]))]).await?;
+    tr.commit().await
+}).await?;
+```
+
+**Sync wrapper** (for non-async contexts):
+
+```rust
+use fdb_gateway_client::{FdbGatewayClient, Key, Value};
+
+let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
+let mut tr = client.begin().unwrap();
+tr.set(&[(Key::from("k"), Value::from("v"))]).unwrap();
+tr.commit().unwrap();
+```
+
+**TLS + JWT:**
+
+```rust
+let client = AsyncFdbGatewayClient::connect_tls(
+    "https://localhost:50051",
+    include_bytes!("../../certs/ca.crt"),
+).await?
+.with_token("<jwt>");
 ```
 
 ## Development
@@ -129,15 +298,26 @@ Start the gateway with TLS:
 TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key cargo run
 ```
 
-Connect from the Python client:
+Connect from the clients:
 
 ```python
+# Python
 import grpc
 from fdb_gateway import FdbGatewayClient
-
 creds = grpc.ssl_channel_credentials(open("certs/ca.crt", "rb").read())
-with FdbGatewayClient("localhost:50051", credentials=creds) as client:
-    ...
+with FdbGatewayClient("localhost:50051", credentials=creds) as client: ...
+```
+
+```typescript
+// TypeScript
+import { FdbGatewayClient } from "fdb-gateway-client";
+import * as fs from "fs";
+const client = FdbGatewayClient.connect("localhost:50051", { tlsCa: fs.readFileSync("certs/ca.crt") });
+```
+
+```rust
+// Rust
+let client = AsyncFdbGatewayClient::connect_tls("https://localhost:50051", include_bytes!("../../certs/ca.crt")).await?;
 ```
 
 ### JWT authentication
@@ -158,20 +338,27 @@ Start the gateway with auth enabled:
 JWT_SECRET=mysecret cargo run
 ```
 
-Pass the token from the Python client:
+Pass the token from the clients:
 
 ```python
-with FdbGatewayClient("localhost:50051", token="<jwt>") as client:
-    ...
+# Python (sync and async use the same kwargs)
+with FdbGatewayClient("localhost:50051", token="<jwt>") as client: ...
+# TLS + JWT
+with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as client: ...
+```
 
-# TLS + JWT together
-creds = grpc.ssl_channel_credentials(open("certs/ca.crt", "rb").read())
-with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as client:
-    ...
+```typescript
+// TypeScript
+const client = FdbGatewayClient.connect("localhost:50051", { token: "<jwt>" });
+// TLS + JWT
+const client = FdbGatewayClient.connect("localhost:50051", { tlsCa: fs.readFileSync("certs/ca.crt"), token: "<jwt>" });
+```
 
-# Async client — same kwargs
-async with AsyncFdbGatewayClient("localhost:50051", token="<jwt>") as client:
-    ...
+```rust
+// Rust
+let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?.with_token("<jwt>");
+// TLS + JWT
+let client = AsyncFdbGatewayClient::connect_tls("https://localhost:50051", ca_pem).await?.with_token("<jwt>");
 ```
 
 ### Building natively (macOS)
@@ -192,13 +379,17 @@ pre-commit run --all-files  # run manually against all files
 
 Hooks: **ruff** (Python lint + autofix), **ruff-format** (Python format), **rustfmt** (Rust format), **clippy** (Rust lint, `-D warnings`).
 
-### Regenerating Python proto stubs
+### Regenerating proto stubs
 
 ```bash
+# Python
 cd python-client && bash scripts/generate_proto.sh
+
+# TypeScript
+cd typescript-client && npm run generate
 ```
 
-Stubs are committed to `python-client/fdb_gateway/proto/` — only regenerate after changing `proto/fdb_gateway.proto`.
+Stubs are committed (`python-client/fdb_gateway/proto/` and `typescript-client/src/generated/`) — only regenerate after changing `proto/fdb_gateway.proto`.
 
 ## fdbcli
 
@@ -244,14 +435,23 @@ pip install -e ".[test]"
 pytest tests/ -v
 ```
 
-Requires `docker compose build` before the first run.
+**TypeScript e2e tests** — testcontainers spins up the full stack automatically:
+
+```bash
+cd typescript-client
+npm install
+npm test
+```
+
+Both Python and TypeScript test suites require `docker compose build` before the first run.
 
 ## Requirements
 
 - Rust 1.82+ (uses `edition = "2021"`, requires `getrandom` v0.4 which needs Rust 1.82+)
 - FoundationDB 7.3.29
 - Docker + Docker Compose
-- Python 3.10+ (client)
+- Python 3.10+ (Python client)
+- Node.js 18+ (TypeScript client)
 
 ## Infrastructure
 
