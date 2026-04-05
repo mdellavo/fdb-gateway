@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "client", "cli"]
+members = [".", "client", "cli", "bench"]
 resolver = "2"
 
 [package]

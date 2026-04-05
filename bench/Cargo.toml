@@ -1,0 +1,21 @@
+[package]
+name = "fdb-gateway-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Write and ping benchmarks for fdb-gateway"
+
+[[bin]]
+name = "fdb-gateway-bench-write"
+path = "src/write.rs"
+
+[[bin]]
+name = "fdb-gateway-bench-ping"
+path = "src/ping.rs"
+
+[dependencies]
+fdb-gateway-client = { path = "../client" }
+tokio     = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+clap      = { version = "4", features = ["derive", "env"] }
+anyhow    = "1"
+rand      = "0.8"
+uuid      = { version = "1", features = ["v4"] }

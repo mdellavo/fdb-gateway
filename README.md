@@ -482,6 +482,38 @@ clear mykey             # delete a key
 exit
 ```
 
+## Benchmarks
+
+Two benchmark binaries are in the `bench/` crate. Build with `cargo build -p fdb-gateway-bench --release` or run directly with `cargo run`.
+
+**Write benchmark** — concurrent workers, each writing batches of UUID keys with random values:
+
+```bash
+cargo run -p fdb-gateway-bench --release --bin fdb-gateway-bench-write -- \
+  --workers 20 --duration 30 --batch-size 10 --value-size 1024
+
+# Options:
+#   --address   http://localhost:50051  Gateway gRPC address (env: FDB_GATEWAY_ADDR)
+#   --workers   10                      Concurrent worker tasks
+#   --duration  30.0                    Seconds to run
+#   --batch-size 10                     Key-value pairs per transaction
+#   --value-size 1024                   Value size in bytes
+```
+
+**Ping benchmark** — concurrent workers sending Ping RPCs as fast as possible:
+
+```bash
+cargo run -p fdb-gateway-bench --release --bin fdb-gateway-bench-ping -- \
+  --workers 20 --duration 30
+
+# Options:
+#   --address   http://localhost:50051  Gateway gRPC address (env: FDB_GATEWAY_ADDR)
+#   --workers   10                      Concurrent worker tasks
+#   --duration  30.0                    Seconds to run
+```
+
+Both benchmarks report throughput and a latency summary table (mean, p50, p95, p99, max).
+
 ## Testing
 
 **Rust integration tests** — run inside Docker (FDB advertises its internal Docker IP, which is not reachable from the macOS host):

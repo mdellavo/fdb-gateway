@@ -387,6 +387,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdb-gateway-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "fdb-gateway-client",
+ "rand",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "fdb-gateway-cli"
 version = "0.1.0"
 dependencies = [
