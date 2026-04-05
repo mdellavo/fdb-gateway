@@ -26,8 +26,8 @@ pub enum PipelineResult {
 
 /// Builder for a pipeline transaction.
 ///
-/// Construct via [`AsyncFdbGatewayClient::pipeline`] or
-/// [`FdbGatewayClient::pipeline`], add commands, then call
+/// Construct via [`crate::AsyncFdbGatewayClient::pipeline`] or
+/// [`crate::FdbGatewayClient::pipeline`], add commands, then call
 /// [`execute`](PipelineBuilder::execute).
 ///
 /// The server executes all commands sequentially in a single FDB transaction

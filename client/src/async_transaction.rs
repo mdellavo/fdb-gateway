@@ -11,19 +11,50 @@ use crate::proto::{
 };
 use crate::types::{Key, RangeOptions, Value};
 
-/// A pinned, boxed stream of `(Key, Value)` pairs returned by `get_range`.
+/// Lazy stream of `(Key, Value)` pairs returned by [`AsyncTransaction::get_range`].
+///
+/// Drives a server-streaming gRPC call: the gateway sends pages of results and
+/// this stream yields individual key-value pairs, flattening pages
+/// transparently. Drive it with [`futures::StreamExt::next`] or
+/// `while let Some(item) = stream.next().await`.
 pub type KeyValueStream = Pin<Box<dyn Stream<Item = Result<(Key, Value)>> + Send + 'static>>;
 
 /// A handle to a server-side FDB transaction.
 ///
-/// Methods take `&mut self` for single-operation calls and `self` for
-/// `commit` / `rollback` to prevent further use after the transaction ends.
+/// Obtain via [`crate::AsyncFdbGatewayClient::begin`]. Each `AsyncTransaction` wraps a
+/// UUID that refers to a transaction held by the gateway. The server commits or
+/// rolls it back when you call [`commit`](AsyncTransaction::commit) or
+/// [`rollback`](AsyncTransaction::rollback); after either call the struct is
+/// consumed and cannot be reused.
 ///
-/// # Retry with `transactional`
+/// # Drop warning
 ///
-/// Use [`AsyncFdbGatewayClient::transactional`] to automatically retry on
-/// FDB conflicts (`ABORTED` status). The closure receives an `AsyncTransaction`,
-/// performs operations, and calls `commit()` before returning `Ok`.
+/// If an `AsyncTransaction` is dropped without being committed or rolled back,
+/// a warning is printed to `stderr`. The server-side transaction will
+/// eventually time out, but it is best practice to always call `commit` or
+/// `rollback` explicitly.
+///
+/// # Conflict retry
+///
+/// Use [`crate::AsyncFdbGatewayClient::transactional`] to automatically retry when
+/// FDB returns an `ABORTED` conflict error.
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn example() -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
+///
+/// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+///
+/// let mut tr = client.begin().await?;
+/// tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
+/// let vals = tr.get(&[Key::from("k")]).await?;
+/// assert_eq!(vals[0], Some(Value::from("v")));
+/// tr.commit().await?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct AsyncTransaction {
     pub(crate) stub: Stub,
     pub(crate) id: String,
@@ -104,10 +135,37 @@ impl AsyncTransaction {
         Ok(())
     }
 
-    /// Stream a key range `[low, high)`.
+    /// Stream key-value pairs in the range `[low, high)`.
     ///
-    /// Returns a lazy `Stream` that yields `(Key, Value)` pairs. The server
-    /// sends results in pages; pages are flattened transparently.
+    /// Returns a [`KeyValueStream`] — a lazy, page-flattened stream of
+    /// `(Key, Value)` pairs. The server sends results in pages whose size is
+    /// controlled by [`RangeOptions::page_size`]; this stream yields individual
+    /// pairs regardless of page boundaries.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example() -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, RangeOptions};
+    /// use futures::StreamExt;
+    ///
+    /// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+    /// let mut tr = client.begin().await?;
+    ///
+    /// let mut stream = tr.get_range(
+    ///     Key::from("users/"),
+    ///     Key::from("users0"),  // exclusive upper bound — \x30 > all "users/..." keys
+    ///     RangeOptions { limit: 100, ..Default::default() },
+    /// ).await?;
+    ///
+    /// while let Some(item) = stream.next().await {
+    ///     let (key, val) = item?;
+    ///     println!("{:?} = {:?}", key, val);
+    /// }
+    /// tr.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn get_range(
         &mut self,
         low: Key,

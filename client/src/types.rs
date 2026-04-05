@@ -1,31 +1,61 @@
 use bytes::Bytes;
 
-/// Opaque key bytes, sent to and received from the gateway unchanged.
+/// Opaque key bytes sent to and received from the gateway unchanged.
 ///
-/// Callers are responsible for encoding (e.g. FDB tuple packing). This crate
-/// does not depend on the FoundationDB client library.
+/// The gateway stores and sorts keys lexicographically without interpreting
+/// their contents. Use any encoding that produces the sort order you want.
+/// The [FDB tuple layer] is a common choice.
+///
+/// [FDB tuple layer]: https://github.com/apple/foundationdb/blob/main/design/tuple.md
+///
+/// # Constructing keys
+///
+/// `Key` implements `From` for `&str`, `&[u8]`, `Vec<u8>`, and `bytes::Bytes`:
+///
+/// ```
+/// use fdb_gateway_client::Key;
+///
+/// let k1 = Key::from("users/42/name");
+/// let k2 = Key::from(b"binary\x00key".as_slice());
+/// let k3 = Key::from(vec![0x01, 0x02, 0x03]);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Key(pub Bytes);
 
 /// Raw value bytes stored in FoundationDB.
+///
+/// # Constructing values
+///
+/// `Value` implements `From` for `&str`, `&[u8]`, `Vec<u8>`, and `bytes::Bytes`:
+///
+/// ```
+/// use fdb_gateway_client::Value;
+///
+/// let v1 = Value::from("hello");
+/// let v2 = Value::from(42u64.to_be_bytes().as_slice());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Value(pub Bytes);
 
 impl Key {
+    /// Borrow the raw key bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
+    /// Consume the key and return the underlying [`Bytes`].
     pub fn into_bytes(self) -> Bytes {
         self.0
     }
 }
 
 impl Value {
+    /// Borrow the raw value bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
+    /// Consume the value and return the underlying [`Bytes`].
     pub fn into_bytes(self) -> Bytes {
         self.0
     }
@@ -59,13 +89,30 @@ macro_rules! impl_from {
 impl_from!(Key);
 impl_from!(Value);
 
-/// Options for a `get_range` call.
+/// Options that control how [`AsyncTransaction::get_range`] / [`Transaction::get_range`] behaves.
+///
+/// All fields default to `0` / `false`, which means: no limit, ascending
+/// order, and server-default page size.
+///
+/// [`AsyncTransaction::get_range`]: crate::AsyncTransaction::get_range
+/// [`Transaction::get_range`]: crate::Transaction::get_range
+///
+/// # Example
+///
+/// ```
+/// use fdb_gateway_client::RangeOptions;
+///
+/// // Descending scan, at most 50 results
+/// let opts = RangeOptions { limit: 50, descending: true, ..Default::default() };
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct RangeOptions {
-    /// Maximum total results to return. `0` means no limit.
+    /// Maximum total results to return across all pages. `0` means no limit.
     pub limit: i32,
-    /// Iterate in descending key order (from `high` towards `low`).
+    /// When `true`, iterate in descending key order (from `high` toward `low`).
     pub descending: bool,
-    /// Server-side streaming page size hint. `0` uses the server default (1000).
+    /// Hint to the server for how many results to include per streaming page.
+    /// `0` uses the server default (1 000). Tuning this affects memory usage
+    /// and the number of round-trips, but not the total results returned.
     pub page_size: i32,
 }

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::runtime::Runtime;
 
@@ -9,8 +8,26 @@ use crate::types::{Key, RangeOptions, Value};
 
 /// A synchronous handle to a server-side FDB transaction.
 ///
-/// Thin wrapper around [`AsyncTransaction`] that blocks the calling thread for
-/// each operation. Obtain via [`crate::FdbGatewayClient::begin`].
+/// Thin blocking wrapper around [`AsyncTransaction`]. Each method blocks the
+/// calling thread until the gateway responds. Obtain via
+/// [`FdbGatewayClient::begin`](crate::FdbGatewayClient::begin).
+///
+/// `commit` and `rollback` consume `self` so the transaction cannot be used
+/// after it ends.
+///
+/// # Example
+///
+/// ```no_run
+/// use fdb_gateway_client::{FdbGatewayClient, Key, Value};
+///
+/// let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
+///
+/// let mut tr = client.begin().unwrap();
+/// tr.set(&[(Key::from("k"), Value::from("v"))]).unwrap();
+/// let vals = tr.get(&[Key::from("k")]).unwrap();
+/// assert_eq!(vals[0], Some(Value::from("v")));
+/// tr.commit().unwrap();
+/// ```
 pub struct Transaction {
     pub(crate) inner: AsyncTransaction,
     pub(crate) rt: Arc<Runtime>,
@@ -34,9 +51,27 @@ impl Transaction {
         self.rt.block_on(self.inner.delete(keys))
     }
 
-    /// Fetch a key range `[low, high)` and collect all results eagerly.
+    /// Fetch all key-value pairs in the range `[low, high)`, collected eagerly.
     ///
-    /// Uses `opts` to control limit, order, and page size.
+    /// Unlike the async variant (which returns a lazy stream), this method
+    /// waits for all pages from the server and returns a `Vec`. Use
+    /// [`RangeOptions`] to set a limit, descending order, or page size hint.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use fdb_gateway_client::{FdbGatewayClient, Key, RangeOptions};
+    ///
+    /// let client = FdbGatewayClient::connect("http://localhost:50051").unwrap();
+    /// let mut tr = client.begin().unwrap();
+    /// let entries = tr.get_range(
+    ///     Key::from("users/"),
+    ///     Key::from("users0"),
+    ///     RangeOptions { limit: 50, ..Default::default() },
+    /// ).unwrap();
+    /// tr.commit().unwrap();
+    /// println!("found {} users", entries.len());
+    /// ```
     pub fn get_range(
         &mut self,
         low: Key,
@@ -68,14 +103,6 @@ impl Transaction {
         let rt = Arc::clone(&self.rt);
         let inner = unsafe_take_inner(self);
         rt.block_on(inner.rollback())
-    }
-
-    /// Measure round-trip latency to the gateway.
-    pub fn ping(&self) -> Result<Duration> {
-        // Ping is on the client; exposed here for convenience.
-        // Not applicable — see FdbGatewayClient::ping.
-        let _ = &self.rt;
-        unimplemented!("use FdbGatewayClient::ping instead")
     }
 }
 
