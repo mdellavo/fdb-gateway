@@ -1,0 +1,31 @@
+{
+  "name": "fdb-gateway-client",
+  "version": "0.1.0",
+  "description": "TypeScript/Node.js client for fdb-gateway",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "generate": "bash scripts/generate_proto.sh",
+    "test": "jest --runInBand"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.11.0",
+    "@grpc/grpc-js": "^1.11.0",
+    "long": "^5.2.3"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.0",
+    "@types/node": "^22.0.0",
+    "grpc-tools": "^1.12.4",
+    "jest": "^29.7.0",
+    "testcontainers": "^10.13.0",
+    "ts-jest": "^29.2.0",
+    "ts-node": "^10.9.2",
+    "ts-proto": "^2.6.0",
+    "typescript": "^5.6.0"
+  }
+}

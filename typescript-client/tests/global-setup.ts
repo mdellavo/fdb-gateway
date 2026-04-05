@@ -1,0 +1,67 @@
+/**
+ * Jest globalSetup: starts the fdb-gateway docker-compose stack once before
+ * all test suites and writes the gateway address to process.env.
+ *
+ * Requires pre-built images:  docker compose build
+ */
+
+import * as net from "net";
+import * as path from "path";
+import {
+  DockerComposeEnvironment,
+  StartedDockerComposeEnvironment,
+  Wait,
+} from "testcontainers";
+
+const REPO_ROOT = path.resolve(__dirname, "../../");
+const GATEWAY_PORT = 50051;
+
+declare global {
+  // Shared between globalSetup and globalTeardown (same process context).
+  // eslint-disable-next-line no-var
+  var __DOCKER_ENV__: StartedDockerComposeEnvironment | undefined;
+}
+
+export default async function globalSetup(): Promise<void> {
+  const started = await new DockerComposeEnvironment(
+    REPO_ROOT,
+    "docker-compose.yml",
+  )
+    .withWaitStrategy("gateway-1", Wait.forListeningPorts())
+    .withStartupTimeout(120_000)
+    .up(["fdb", "fdb-init", "gateway"]);
+
+  global.__DOCKER_ENV__ = started;
+
+  const container = started.getContainer("gateway-1");
+  const host = container.getHost();
+  const port = container.getMappedPort(GATEWAY_PORT);
+
+  await waitForPort(host, port, 60_000);
+
+  // Make the address available to all test files via process.env.
+  process.env.GATEWAY_ADDRESS = `${host}:${port}`;
+  console.log(`\n[globalSetup] Gateway ready at ${host}:${port}`);
+}
+
+function waitForPort(host: string, port: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const attempt = (): void => {
+      const sock = net.createConnection({ host, port });
+      sock.once("connect", () => {
+        sock.destroy();
+        resolve();
+      });
+      sock.once("error", () => {
+        sock.destroy();
+        if (Date.now() > deadline) {
+          reject(new Error(`Port ${host}:${port} not ready after ${timeoutMs}ms`));
+        } else {
+          setTimeout(attempt, 500);
+        }
+      });
+    };
+    attempt();
+  });
+}
