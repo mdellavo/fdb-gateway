@@ -443,7 +443,23 @@ npm run docs -- --watch  # watch mode
 
 TypeDoc reads `tsconfig.json` and emits HTML to `typescript-client/docs/`. The `docs/` directory is gitignored.
 
-**Python** — no doc generator is configured; the source files are annotated with docstrings readable with `help()` or any Python doc tool.
+**Python** (Sphinx + autodoc):
+
+```bash
+cd python-client
+pip install -e ".[docs]"   # installs sphinx, furo, sphinx-autodoc-typehints
+make -C docs html          # output: python-client/docs/_build/html/index.html
+open docs/_build/html/index.html
+```
+
+Live-reload while editing docs (requires `sphinx-autobuild`):
+
+```bash
+pip install sphinx-autobuild
+make -C docs livehtml      # serves on http://127.0.0.1:8000
+```
+
+The docs source lives in `python-client/docs/` (`conf.py`, `index.rst`, `api.rst`, `quickstart.rst`). The build output (`_build/`) is gitignored.
 
 ## fdbcli
 
