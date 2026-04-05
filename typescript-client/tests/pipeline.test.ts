@@ -62,7 +62,10 @@ test("pipeline delete", async () => {
   const key = Key.pack(prefix, "k");
 
   // First set the key
-  await client.pipeline().set([[key, new Value("to-delete")]]).execute();
+  await client
+    .pipeline()
+    .set([[key, new Value("to-delete")]])
+    .execute();
 
   // Delete it
   const results = await client.pipeline().delete([key]).get([key]).execute();
@@ -117,7 +120,10 @@ test("pipeline is committed — values visible after execute()", async () => {
   const prefix = ns();
   const key = Key.pack(prefix, "durable");
 
-  await client.pipeline().set([[key, new Value("persisted")]]).execute();
+  await client
+    .pipeline()
+    .set([[key, new Value("persisted")]])
+    .execute();
 
   // Verify with a regular transaction
   const tr = await client.begin();

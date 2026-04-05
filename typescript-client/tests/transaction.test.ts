@@ -35,9 +35,7 @@ test("double rollback is a noop", async () => {
 test("use after commit throws", async () => {
   const tr = await client.begin();
   await tr.commit();
-  await expect(tr.get([Key.pack(ns(), "k")])).rejects.toThrow(
-    "already committed or rolled back",
-  );
+  await expect(tr.get([Key.pack(ns(), "k")])).rejects.toThrow("already committed or rolled back");
 });
 
 test("transactional helper commits on success", async () => {

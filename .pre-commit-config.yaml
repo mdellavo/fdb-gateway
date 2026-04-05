@@ -10,6 +10,22 @@ repos:
 
   - repo: local
     hooks:
+      - id: prettier-typescript
+        name: prettier (typescript-client)
+        language: system
+        entry: bash -c 'cd typescript-client && node_modules/.bin/prettier --write .'
+        files: ^typescript-client/.*\.(ts|mjs|json)$
+        exclude: ^typescript-client/(node_modules|dist|src/generated)/
+        pass_filenames: false
+
+      - id: eslint-typescript
+        name: eslint (typescript-client)
+        language: system
+        entry: bash -c 'cd typescript-client && node_modules/.bin/eslint --fix src tests'
+        files: ^typescript-client/.*\.tsx?$
+        exclude: ^typescript-client/(node_modules|dist|src/generated)/
+        pass_filenames: false
+
       - id: rustfmt
         name: rustfmt
         language: system

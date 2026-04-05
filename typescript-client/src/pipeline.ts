@@ -128,11 +128,7 @@ export class PipelineBuilder {
    * @param opts.limit - Maximum pairs to return (`0` = no limit).
    * @param opts.descending - Iterate from `high` toward `low` when `true`.
    */
-  getRange(
-    low: Key,
-    high: Key,
-    opts: { limit?: number; descending?: boolean } = {},
-  ): this {
+  getRange(low: Key, high: Key, opts: { limit?: number; descending?: boolean } = {}): this {
     this.commands.push(
       PipelineCommand.create({
         getRange: PipelineGetRangeCommand.create({
@@ -184,10 +180,10 @@ export class PipelineBuilder {
                 kind: "getRange" as const,
                 entries: r.getRange.results.map(
                   (kv) =>
-                    [
-                      new Key(kv.key?.packed ?? Buffer.alloc(0)),
-                      new Value(kv.value),
-                    ] as [Key, Value],
+                    [new Key(kv.key?.packed ?? Buffer.alloc(0)), new Value(kv.value)] as [
+                      Key,
+                      Value,
+                    ],
                 ),
               };
             }

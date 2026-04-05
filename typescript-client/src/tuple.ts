@@ -29,14 +29,7 @@
  * | `number` (float) | 8-byte IEEE-754 double |
  * | `boolean` | single-byte code |
  */
-export type TupleItem =
-  | null
-  | Buffer
-  | Uint8Array
-  | string
-  | number
-  | bigint
-  | boolean;
+export type TupleItem = null | Buffer | Uint8Array | string | number | bigint | boolean;
 
 // Type codes
 const NULL_CODE = 0x00;

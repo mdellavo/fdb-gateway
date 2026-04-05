@@ -13,14 +13,9 @@ afterAll(() => {
 
 const ns = () => `ts-rng-${randomUUID()}`;
 
-async function seedRange(
-  prefix: string,
-  keys: string[],
-): Promise<void> {
+async function seedRange(prefix: string, keys: string[]): Promise<void> {
   const tr = await client.begin();
-  await tr.set(
-    keys.map((k) => [Key.pack(prefix, k), new Value(k)] as [Key, Value]),
-  );
+  await tr.set(keys.map((k) => [Key.pack(prefix, k), new Value(k)] as [Key, Value]));
   await tr.commit();
 }
 

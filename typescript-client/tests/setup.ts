@@ -11,11 +11,8 @@
 
 import * as net from "net";
 import * as path from "path";
-import {
-  DockerComposeEnvironment,
-  StartedDockerComposeEnvironment,
-  Wait,
-} from "testcontainers";
+import type { StartedDockerComposeEnvironment } from "testcontainers";
+import { DockerComposeEnvironment, Wait } from "testcontainers";
 
 const REPO_ROOT = path.resolve(__dirname, "../../");
 const GATEWAY_PORT = 50051;

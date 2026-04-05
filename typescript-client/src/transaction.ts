@@ -1,8 +1,5 @@
 import type { ClientReadableStream } from "@grpc/grpc-js";
-import type {
-  FdbGatewayClient as ProtoClient,
-  GetRangePage,
-} from "./generated/fdb_gateway";
+import type { FdbGatewayClient as ProtoClient, GetRangePage } from "./generated/fdb_gateway";
 import {
   CommitRequest,
   DeleteRequest,
@@ -88,11 +85,7 @@ export class Transaction {
         }),
         (err, response) => {
           if (err) return reject(err);
-          resolve(
-            response.results.map((r) =>
-              r.value !== undefined ? new Value(r.value) : null,
-            ),
-          );
+          resolve(response.results.map((r) => (r.value !== undefined ? new Value(r.value) : null)));
         },
       );
     });
@@ -219,10 +212,7 @@ export class Transaction {
 
         stream.on("data", (page: GetRangePage) => {
           for (const kv of page.results) {
-            buffer.push([
-              new Key(kv.key?.packed ?? Buffer.alloc(0)),
-              new Value(kv.value),
-            ]);
+            buffer.push([new Key(kv.key?.packed ?? Buffer.alloc(0)), new Value(kv.value)]);
           }
           wake();
         });
@@ -268,13 +258,10 @@ export class Transaction {
     if (err) return Promise.reject(err);
     this.finished = true;
     return new Promise((resolve, reject) => {
-      this.stub.commit(
-        CommitRequest.create({ transactionId: this.id }),
-        (err) => {
-          if (err) return reject(err);
-          resolve();
-        },
-      );
+      this.stub.commit(CommitRequest.create({ transactionId: this.id }), (err) => {
+        if (err) return reject(err);
+        resolve();
+      });
     });
   }
 
@@ -289,13 +276,10 @@ export class Transaction {
     if (this.finished) return Promise.resolve();
     this.finished = true;
     return new Promise((resolve, reject) => {
-      this.stub.rollback(
-        RollbackRequest.create({ transactionId: this.id }),
-        (err) => {
-          if (err) return reject(err);
-          resolve();
-        },
-      );
+      this.stub.rollback(RollbackRequest.create({ transactionId: this.id }), (err) => {
+        if (err) return reject(err);
+        resolve();
+      });
     });
   }
 }

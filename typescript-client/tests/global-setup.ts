@@ -7,26 +7,27 @@
 
 import * as net from "net";
 import * as path from "path";
-import {
-  DockerComposeEnvironment,
-  StartedDockerComposeEnvironment,
-  Wait,
-} from "testcontainers";
+import type { StartedDockerComposeEnvironment } from "testcontainers";
+import { DockerComposeEnvironment, Wait } from "testcontainers";
 
 const REPO_ROOT = path.resolve(__dirname, "../../");
 const GATEWAY_PORT = 50051;
 
 declare global {
   // Shared between globalSetup and globalTeardown (same process context).
-  // eslint-disable-next-line no-var
+
   var __DOCKER_ENV__: StartedDockerComposeEnvironment | undefined;
 }
 
 export default async function globalSetup(): Promise<void> {
-  const started = await new DockerComposeEnvironment(
-    REPO_ROOT,
-    "docker-compose.yml",
-  )
+  // If GATEWAY_ADDRESS is already set (e.g. running against an existing stack),
+  // skip Docker startup entirely.
+  if (process.env.GATEWAY_ADDRESS) {
+    console.log(`\n[globalSetup] Using existing gateway at ${process.env.GATEWAY_ADDRESS}`);
+    return;
+  }
+
+  const started = await new DockerComposeEnvironment(REPO_ROOT, "docker-compose.yml")
     .withWaitStrategy("gateway-1", Wait.forListeningPorts())
     .withStartupTimeout(120_000)
     .up(["fdb", "fdb-init", "gateway"]);

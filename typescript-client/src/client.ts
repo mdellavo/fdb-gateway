@@ -44,16 +44,13 @@ export interface ConnectOptions {
 
 function buildCredentials(opts: ConnectOptions): grpc.ChannelCredentials {
   if (opts.tlsCa !== undefined) {
-    const pem =
-      typeof opts.tlsCa === "string" ? Buffer.from(opts.tlsCa) : opts.tlsCa;
+    const pem = typeof opts.tlsCa === "string" ? Buffer.from(opts.tlsCa) : opts.tlsCa;
     return grpc.credentials.createSsl(pem);
   }
   return grpc.credentials.createInsecure();
 }
 
-function buildCallCredentials(
-  opts: ConnectOptions,
-): grpc.CallCredentials | undefined {
+function buildCallCredentials(opts: ConnectOptions): grpc.CallCredentials | undefined {
   if (!opts.token) return undefined;
   // Compose bearer token as call credentials so they work with SSL too
   return grpc.credentials.createFromMetadataGenerator((_params, callback) => {
@@ -119,10 +116,7 @@ function buildCallCredentials(
 export class FdbGatewayClient {
   private readonly stub: ProtoClient;
 
-  private constructor(
-    address: string,
-    opts: ConnectOptions = {},
-  ) {
+  private constructor(address: string, opts: ConnectOptions = {}) {
     let creds = buildCredentials(opts);
     const callCreds = buildCallCredentials(opts);
     if (callCreds) {
@@ -155,13 +149,10 @@ export class FdbGatewayClient {
   ping(): Promise<number> {
     const sentAt = Date.now();
     return new Promise((resolve, reject) => {
-      this.stub.ping(
-        PingRequest.create({ sentAt: sentAt / 1000 }),
-        (err, response) => {
-          if (err) return reject(err);
-          resolve(Date.now() - response.sentAt * 1000);
-        },
-      );
+      this.stub.ping(PingRequest.create({ sentAt: sentAt / 1000 }), (err, response) => {
+        if (err) return reject(err);
+        resolve(Date.now() - response.sentAt * 1000);
+      });
     });
   }
 
@@ -176,13 +167,10 @@ export class FdbGatewayClient {
    */
   begin(): Promise<Transaction> {
     return new Promise((resolve, reject) => {
-      this.stub.beginTransaction(
-        BeginTransactionRequest.create({}),
-        (err, response) => {
-          if (err) return reject(err);
-          resolve(new Transaction(this.stub, response.transactionId));
-        },
-      );
+      this.stub.beginTransaction(BeginTransactionRequest.create({}), (err, response) => {
+        if (err) return reject(err);
+        resolve(new Transaction(this.stub, response.transactionId));
+      });
     });
   }
 
