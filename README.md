@@ -514,6 +514,43 @@ cargo run -p fdb-gateway-bench --release --bin fdb-gateway-bench-ping -- \
 
 Both benchmarks report throughput and a latency summary table (mean, p50, p95, p99, max).
 
+## Concurrency and throughput
+
+### Threading model
+
+`#[tokio::main]` uses the default multi-thread scheduler: **one worker thread per logical CPU**. This can be overridden at runtime without code changes:
+
+```bash
+TOKIO_WORKER_THREADS=16 fdb-gateway
+```
+
+Because almost all work is I/O-bound (waiting on FDB), the default is usually sufficient. The real ceiling is the FDB network thread (see below).
+
+### Bottlenecks
+
+| Layer | Behaviour | How to address |
+|---|---|---|
+| **FDB network thread** | The FDB C library runs a **single** background thread per process regardless of Tokio thread count. All `get`, `set`, `commit` calls funnel through it. This is the dominant bottleneck under heavy write load. | Run multiple gateway instances behind a load balancer — each process gets its own FDB network thread. |
+| **HTTP/2 flow-control windows** | tonic defaults to 65,535-byte initial window sizes. Under many concurrent small RPCs these windows stay open, but bulk workloads can stall. | Raise `initial_stream_window_size` / `initial_connection_window_size` on `Server::builder()` (e.g. 4 MB / 16 MB). |
+| **Pipeline vs stateful API** | Each stateful RPC (`Begin`, `Get`, `Set`, `Commit`) is a separate round-trip. | Use `ExecutePipeline` to collapse a full transaction into one RPC — the single highest-impact change available without server modification. |
+| **Active transaction map** | `DashMap` grows unbounded if clients crash without committing. | Add a TTL reaper or cap entries with a `Semaphore`. |
+| **Request concurrency limit** | No limit is enforced — all incoming RPCs are dispatched immediately. | Add `tower::limit::ConcurrencyLimitLayer` to `Server::builder()` if explicit backpressure is needed. |
+
+### Tuning the HTTP/2 windows
+
+In `src/main.rs`, replace the bare `Server::builder()` with:
+
+```rust
+tonic::transport::Server::builder()
+    .initial_stream_window_size(4 * 1024 * 1024)       // 4 MB per stream
+    .initial_connection_window_size(16 * 1024 * 1024)   // 16 MB per connection
+    .add_service(...)
+```
+
+### Scaling out
+
+Because each gateway process owns one FDB network thread, the simplest way to multiply throughput is to run several gateway instances and load-balance gRPC connections across them. All state (FDB transactions) lives on the server that opened it — clients must send follow-up RPCs to the same instance for the lifetime of a transaction. Stateless pipeline RPCs (`ExecutePipeline`) can be freely spread across instances.
+
 ## Testing
 
 **Rust integration tests** — run inside Docker (FDB advertises its internal Docker IP, which is not reachable from the macOS host):
