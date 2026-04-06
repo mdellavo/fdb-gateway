@@ -44,8 +44,9 @@ COPY tests/ tests/
 COPY client/src/ client/src/
 COPY client/tests/ client/tests/
 COPY cli/src/ cli/src/
+COPY bench/src/ bench/src/
 
-RUN find src tests client/src client/tests cli/src -name "*.rs" -exec touch {} \; \
+RUN find src tests client/src client/tests cli/src bench/src -name "*.rs" -exec touch {} \; \
     && cargo test --workspace --no-run
 
 ENV FDB_CLUSTER_FILE=/etc/foundationdb/fdb.cluster

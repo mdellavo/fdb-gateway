@@ -35,7 +35,8 @@ RUN mkdir -p src/bin client/src cli/src bench/src \
 COPY src/ src/
 COPY client/src/ client/src/
 COPY cli/src/ cli/src/
-RUN find src client/src cli/src -name "*.rs" -exec touch {} \; && cargo build --release
+COPY bench/src/ bench/src/
+RUN find src client/src cli/src bench/src -name "*.rs" -exec touch {} \; && cargo build --release
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim
