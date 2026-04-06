@@ -22,8 +22,9 @@ COPY build.rs ./
 COPY proto/ proto/
 COPY client/Cargo.toml client/build.rs client/
 COPY cli/Cargo.toml cli/
+COPY bench/Cargo.toml bench/
 
-RUN mkdir -p src/bin tests client/src client/tests cli/src \
+RUN mkdir -p src/bin tests client/src client/tests cli/src bench/src \
     && echo "pub fn _dummy() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && echo "fn main() {}" > src/bin/status_exporter.rs \
@@ -31,8 +32,10 @@ RUN mkdir -p src/bin tests client/src client/tests cli/src \
     && echo "pub fn _dummy() {}" > client/src/lib.rs \
     && echo "#[test] fn dummy() {}" > client/tests/integration_test.rs \
     && echo "fn main() {}" > cli/src/main.rs \
+    && echo "fn main() {}" > bench/src/write.rs \
+    && echo "fn main() {}" > bench/src/ping.rs \
     && cargo test --workspace --no-run 2>/dev/null || true \
-    ; rm -rf src tests client/src client/tests cli/src
+    ; rm -rf src tests client/src client/tests cli/src bench/src
 
 # ── Real source ───────────────────────────────────────────────────────────────
 

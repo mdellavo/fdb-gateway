@@ -29,7 +29,7 @@ jobs:
       # TypeScript — prettier + eslint
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: typescript-client/package-lock.json
       - name: npm ci (typescript-client)
@@ -43,9 +43,11 @@ jobs:
         working-directory: typescript-client
 
       # Rust — rustfmt + clippy
-      # clippy requires libfdb_c to compile the foundationdb crate
-      - name: Install FDB client library
+      # Requires protoc (for build.rs proto compilation) and libfdb_c (foundationdb crate).
+      - name: Install protoc and FDB client library
         run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q protobuf-compiler
           wget -q https://github.com/apple/foundationdb/releases/download/7.3.29/foundationdb-clients_7.3.29-1_amd64.deb
           sudo dpkg -i foundationdb-clients_7.3.29-1_amd64.deb
           rm foundationdb-clients_7.3.29-1_amd64.deb
@@ -144,7 +146,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: typescript-client/package-lock.json
 
