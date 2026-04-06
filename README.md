@@ -129,11 +129,45 @@ with FdbGatewayClient("localhost:50051") as client:
         for key, val in tr.get_range(Key(["users"]), Key(["users\x00"])):
             print(key, val.value)
 
-    # Pipeline — one round-trip for multiple operations
-    results = client.pipeline() \
-        .set([(Key(["k1"]), Value(b"v1")), (Key(["k2"]), Value(b"v2"))]) \
-        .get([Key(["k1"]), Key(["k2"])]) \
-        .execute()
+```
+
+**Pipeline** — bundle multiple operations into a single round-trip:
+
+```python
+from fdb_gateway import FdbGatewayClient, Key, Value, PipelineGetResult, PipelineGetRangeResult
+
+with FdbGatewayClient("localhost:50051") as client:
+    results = (
+        client.pipeline()
+        .set([(Key(["k1"]), Value(b"v1")), (Key(["k2"]), Value(b"v2"))])
+        .get([Key(["k1"]), Key(["k2"])])
+        .get_range(Key(["k"]), Key(["k\x00"]))
+        .execute()   # single RPC; implicit commit
+    )
+    # results[0] → None                  (set)
+    # results[1] → PipelineGetResult
+    # results[2] → PipelineGetRangeResult
+    # results[3] → None                  (implicit commit)
+
+    get_result = results[1]
+    assert isinstance(get_result, PipelineGetResult)
+    print(get_result.results[0][1].value)  # b"v1"
+
+    range_result = results[2]
+    assert isinstance(range_result, PipelineGetRangeResult)
+    for key, val in range_result.results:
+        print(key, val.value)
+```
+
+An explicit `.commit()` call can be placed at any point to commit mid-pipeline. If omitted, the server commits automatically after the last command.
+
+**Async pipeline:**
+
+```python
+results = await client.pipeline() \
+    .set([(Key(["k"]), Value(b"v"))]) \
+    .get([Key(["k"])]) \
+    .execute()
 ```
 
 **`@transactional`** — creates a transaction, commits, retries on FDB conflict:
