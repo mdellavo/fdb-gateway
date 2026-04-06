@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   # ── Lint ─────────────────────────────────────────────────────────────────────
   # Runs in parallel with `build`. No Docker required.
@@ -125,6 +128,10 @@ jobs:
 
       - name: Install Python test dependencies
         run: pip install -e "python-client[test]"
+
+      # Proto stubs are gitignored; generate them before running tests.
+      - name: Generate Python proto stubs
+        run: cd python-client && bash scripts/generate_proto.sh
 
       - name: Run Python e2e tests
         run: pytest python-client/tests/ -v
