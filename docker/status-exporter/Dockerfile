@@ -20,19 +20,23 @@ COPY build.rs ./
 COPY proto/ proto/
 COPY client/Cargo.toml client/build.rs client/
 COPY cli/Cargo.toml cli/
+COPY bench/Cargo.toml bench/
 
-RUN mkdir -p src/bin client/src cli/src \
+RUN mkdir -p src/bin client/src cli/src bench/src \
     && echo "pub fn _dummy() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && echo "fn main() {}" > src/bin/status_exporter.rs \
     && echo "pub fn _dummy() {}" > client/src/lib.rs \
     && echo "fn main() {}" > cli/src/main.rs \
-    && cargo build --release 2>/dev/null; rm -rf src client/src cli/src
+    && echo "fn main() {}" > bench/src/write.rs \
+    && echo "fn main() {}" > bench/src/ping.rs \
+    && cargo build --release 2>/dev/null; rm -rf src client/src cli/src bench/src
 
 COPY src/ src/
 COPY client/src/ client/src/
 COPY cli/src/ cli/src/
-RUN find src client/src cli/src -name "*.rs" -exec touch {} \; && cargo build --release --bin fdb-status-exporter
+COPY bench/src/ bench/src/
+RUN find src client/src cli/src bench/src -name "*.rs" -exec touch {} \; && cargo build --release --bin fdb-status-exporter
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim
