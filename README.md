@@ -618,6 +618,36 @@ npm test
 
 Both Python and TypeScript test suites require `docker compose build` before the first run.
 
+## Roadmap
+
+### Transactions & API
+- [ ] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
+- [ ] **Atomic mutations** — expose FDB built-in ops (`add`, `bit_and`, `compare_and_clear`, `set_versionstamped_key`) as a batch RPC
+- [ ] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
+- [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
+
+### Observability
+- [ ] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
+- [ ] **Per-transaction metrics** — read/write counts, conflict retries, and commit latency histograms per transaction
+- [ ] **Structured access logs** — log each RPC with transaction ID, key count, latency, and outcome
+
+### Reliability & Operations
+- [ ] **Transaction TTL reaper** — background task to expire and roll back transactions idle for more than N seconds, bounding `DashMap` memory growth
+- [ ] **Rate limiting** — per-client / per-JWT-subject token-bucket rate limiting via Tower middleware
+- [ ] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
+- [ ] **Write-path health check** — extend `/healthz/ready` to verify the write path, not just read version
+
+### Security
+- [ ] **mTLS** — mutual TLS so clients present certificates validated against a CA
+- [ ] **RBAC** — map JWT claims to allowed key prefixes; enforce at the gateway before touching FDB
+- [ ] **Value encryption** — transparent AES-256-GCM encryption of values at the gateway layer
+
+### Developer Experience
+- [ ] **gRPC-Web / HTTP+JSON transcoding** — expose operations over HTTP/JSON for browser clients and curl
+- [ ] **Cursor-based pagination** — stateless page-token alternative to streaming `GetRange`
+- [ ] **Compression** — gRPC message compression (`gzip`/`zstd`) for large-value workloads via tonic `CompressionEncoding`
+- [ ] **Additional language SDKs** — Go, Java, Ruby clients following the existing pattern
+
 ## Requirements
 
 - Rust 1.82+ (uses `edition = "2021"`, requires `getrandom` v0.4 which needs Rust 1.82+)
