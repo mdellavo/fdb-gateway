@@ -23,6 +23,8 @@ pub struct Metrics {
     /// the FDB-tuple-packed key as lowercase hex, e.g. `"0248"`).  Used to
     /// identify hot key ranges / shards in the heatmap dashboard panel.
     pub key_writes: CounterVec,
+    /// Transactions removed by the TTL reaper before explicit commit/rollback.
+    pub transactions_reaped: Counter,
 }
 
 impl Metrics {
@@ -89,6 +91,12 @@ impl Metrics {
         )?;
         registry.register(Box::new(key_writes.clone()))?;
 
+        let transactions_reaped = Counter::with_opts(Opts::new(
+            "fdb_gateway_transactions_reaped_total",
+            "Transactions removed by the TTL reaper (expired before commit/rollback)",
+        ))?;
+        registry.register(Box::new(transactions_reaped.clone()))?;
+
         Ok(Self {
             rpc_duration,
             active_transactions,
@@ -99,6 +107,7 @@ impl Metrics {
             range_pages,
             range_results,
             key_writes,
+            transactions_reaped,
         })
     }
 

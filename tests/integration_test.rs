@@ -8,6 +8,7 @@
 /// Run with:
 ///   FDB_CLUSTER_FILE=/path/to/fdb.cluster cargo test --test integration_test
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
@@ -69,6 +70,39 @@ async fn make_client(addr: &str) -> FdbGatewayClient<tonic::transport::Channel> 
     FdbGatewayClient::connect(format!("http://{addr}"))
         .await
         .expect("connect to gateway")
+}
+
+/// Like `start_server` but also returns clones of the transactions map and
+/// metrics so reaper tests can inspect internal state directly.
+async fn start_server_inspectable() -> (
+    String,
+    Arc<fdb_gateway::server::TransactionMap>,
+    Arc<Metrics>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to random port");
+    let addr = listener.local_addr().expect("get local addr").to_string();
+
+    init_fdb();
+
+    let cluster_file = std::env::var("FDB_CLUSTER_FILE")
+        .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
+
+    let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
+    let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
+    let svc = GatewayServer::new(db, Arc::clone(&metrics));
+    let transactions = Arc::clone(&svc.transactions);
+
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(FdbGatewayServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server error");
+    });
+
+    (addr, transactions, metrics)
 }
 
 /// Return a key that is unique to this test run (uses a UUID prefix).
@@ -579,4 +613,127 @@ async fn test_batch_get() {
     assert_eq!(resp.results[0].value, Some(b"v1".to_vec()));
     assert_eq!(resp.results[1].value, Some(b"v2".to_vec()));
     assert_eq!(resp.results[2].value, None);
+}
+
+// ---- Reaper tests ----
+//
+// The reaper runs every 1 second and removes transactions older than 5.5 s.
+// Rather than waiting 5.5 s, tests backdate the stored `Instant` directly via
+// the public `transactions` field, then wait 1.1 s for the next reaper tick.
+
+/// Backdate a transaction's creation time so the reaper considers it expired.
+fn backdate(transactions: &fdb_gateway::server::TransactionMap, id: &str) {
+    if let Some(mut entry) = transactions.get_mut(id) {
+        entry.value_mut().0 = Instant::now() - Duration::from_secs(6);
+    }
+}
+
+#[tokio::test]
+async fn test_reaper_evicts_expired_transaction() {
+    let (addr, transactions, metrics) = start_server_inspectable().await;
+    let mut c = make_client(&addr).await;
+
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    assert!(transactions.contains_key(&txn_id));
+    assert_eq!(metrics.active_transactions.get(), 1.0);
+
+    backdate(&transactions, &txn_id);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    assert!(
+        !transactions.contains_key(&txn_id),
+        "reaper should have removed the entry"
+    );
+    assert_eq!(metrics.active_transactions.get(), 0.0);
+    assert_eq!(metrics.transactions_reaped.get(), 1.0);
+}
+
+#[tokio::test]
+async fn test_reaper_commit_returns_not_found() {
+    let (addr, transactions, _metrics) = start_server_inspectable().await;
+    let mut c = make_client(&addr).await;
+
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    backdate(&transactions, &txn_id);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let err = c
+        .commit(CommitRequest {
+            transaction_id: txn_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::NotFound);
+}
+
+#[tokio::test]
+async fn test_reaper_leaves_fresh_transactions_alone() {
+    let (addr, transactions, metrics) = start_server_inspectable().await;
+    let mut c = make_client(&addr).await;
+
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    // Wait for one reaper tick without backdating.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    assert!(
+        transactions.contains_key(&txn_id),
+        "fresh transaction should survive a reaper tick"
+    );
+    assert_eq!(metrics.active_transactions.get(), 1.0);
+    assert_eq!(metrics.transactions_reaped.get(), 0.0);
+
+    c.rollback(RollbackRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_reaper_evicts_multiple_expired_transactions() {
+    let (addr, transactions, metrics) = start_server_inspectable().await;
+    let mut c = make_client(&addr).await;
+
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let txn_id = c
+            .begin_transaction(BeginTransactionRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .transaction_id;
+        ids.push(txn_id);
+    }
+
+    for id in &ids {
+        backdate(&transactions, id);
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    for id in &ids {
+        assert!(
+            !transactions.contains_key(id),
+            "expired transaction {id} should be gone"
+        );
+    }
+    assert_eq!(metrics.active_transactions.get(), 0.0);
+    assert_eq!(metrics.transactions_reaped.get(), 3.0);
 }

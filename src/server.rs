@@ -1,6 +1,6 @@
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use foundationdb::options::StreamingMode;
@@ -21,6 +21,10 @@ use crate::proto::{
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
+/// Map value: (created_at, transaction handle)
+type TxnMapEntry = (Instant, TxnEntry);
+/// Public alias for the transactions map so tests can hold a handle to it.
+pub type TransactionMap = DashMap<String, TxnMapEntry>;
 type GetRangeResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<GetRangePage, Status>> + Send>>;
 
@@ -35,19 +39,50 @@ fn key_bucket(packed: &[u8]) -> String {
     }
 }
 
+/// Transactions older than this are reaped. FDB caps transaction lifetimes at
+/// 5 seconds, so we clean up a half-second after that hard limit.
+const TXN_TTL: Duration = Duration::from_millis(5500);
+
 pub struct GatewayServer {
     db: Database,
-    pub transactions: Arc<DashMap<String, TxnEntry>>,
+    pub transactions: Arc<TransactionMap>,
     metrics: Arc<Metrics>,
 }
 
 impl GatewayServer {
     pub fn new(db: Database, metrics: Arc<Metrics>) -> Self {
+        let transactions = Arc::new(DashMap::new());
+        Self::spawn_reaper(Arc::clone(&transactions), Arc::clone(&metrics));
         Self {
             db,
-            transactions: Arc::new(DashMap::new()),
+            transactions,
             metrics,
         }
+    }
+
+    /// Background task: every second, remove transactions that have exceeded the TTL.
+    /// Dropping the TxnEntry aborts the underlying FDB transaction automatically.
+    fn spawn_reaper(transactions: Arc<TransactionMap>, metrics: Arc<Metrics>) {
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let now = Instant::now();
+                let expired: Vec<String> = transactions
+                    .iter()
+                    .filter(|r| now.duration_since(r.value().0) >= TXN_TTL)
+                    .map(|r| r.key().clone())
+                    .collect();
+                for id in expired {
+                    if transactions.remove(&id).is_some() {
+                        metrics.active_transactions.dec();
+                        metrics.transactions_reaped.inc();
+                        tracing::warn!(transaction_id = %id, "reaped expired transaction (TTL 5.5s)");
+                    }
+                }
+            }
+        });
     }
 
     /// Clone the Arc for a transaction entry, dropping the DashMap shard ref immediately.
@@ -55,7 +90,7 @@ impl GatewayServer {
     fn get_entry(&self, id: &str) -> Result<TxnEntry, Status> {
         self.transactions
             .get(id)
-            .map(|r| r.clone())
+            .map(|r| Arc::clone(&r.value().1))
             .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))
     }
 }
@@ -87,8 +122,10 @@ impl FdbGateway for GatewayServer {
                 Status::internal(e.to_string())
             })?;
             let id = uuid::Uuid::new_v4().to_string();
-            self.transactions
-                .insert(id.clone(), Arc::new(Mutex::new(Some(trx))));
+            self.transactions.insert(
+                id.clone(),
+                (Instant::now(), Arc::new(Mutex::new(Some(trx)))),
+            );
             self.metrics.active_transactions.inc();
             Ok(Response::new(BeginTransactionResponse {
                 transaction_id: id,
@@ -104,7 +141,7 @@ impl FdbGateway for GatewayServer {
         let start = Instant::now();
         let id = request.into_inner().transaction_id;
         let result = (async {
-            let (_, entry) = self
+            let (_, (_, entry)) = self
                 .transactions
                 .remove(&id)
                 .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))?;
