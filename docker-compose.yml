@@ -90,9 +90,19 @@ services:
       # TLS_KEY_FILE: /certs/server.key
       # To enable JWT auth (generate tokens with scripts/gen-dev-token.py):
       # JWT_SECRET: your-secret-here
+      # To enable distributed tracing (start with --profile tracing):
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      # OTEL_SERVICE_NAME: fdb-gateway
     depends_on:
       fdb-init:
         condition: service_completed_successfully
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    ports:
+      - "16686:16686"   # Jaeger UI  → http://localhost:16686
+      - "4317:4317"     # OTLP gRPC  → set OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+    profiles: ["tracing"]
 
   rust-test:
     build:

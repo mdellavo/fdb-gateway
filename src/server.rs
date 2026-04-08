@@ -9,6 +9,8 @@ use futures::future;
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
+use tracing::Instrument;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::metrics::Metrics;
 use crate::proto::{
@@ -25,6 +27,7 @@ type TxnEntry = Arc<Mutex<Option<Transaction>>>;
 type TxnMapEntry = (Instant, TxnEntry);
 /// Public alias for the transactions map so tests can hold a handle to it.
 pub type TransactionMap = DashMap<String, TxnMapEntry>;
+
 type GetRangeResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<GetRangePage, Status>> + Send>>;
 
@@ -37,6 +40,16 @@ fn key_bucket(packed: &[u8]) -> String {
         1 => format!("{:02x}--", packed[0]),
         _ => format!("{:02x}{:02x}", packed[0], packed[1]),
     }
+}
+
+/// Extract the OTel parent context stored by [`crate::otel::TracingInterceptor`].
+/// Returns a default (no-op) context when tracing is disabled or the request
+/// carries no `traceparent` header.
+fn parent_cx<T>(req: &Request<T>) -> opentelemetry::Context {
+    req.extensions()
+        .get::<opentelemetry::Context>()
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Transactions older than this are reaped. FDB caps transaction lifetimes at
@@ -101,6 +114,15 @@ impl FdbGateway for GatewayServer {
 
     async fn ping(&self, request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
         let start = Instant::now();
+        let span = tracing::info_span!(
+            "fdb.ping",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Ping",
+        );
+        span.set_parent(parent_cx(&request));
+        let _enter = span.enter();
+
         let sent_at = request.into_inner().sent_at;
         self.metrics.record_rpc("ping", start, true);
         Ok(Response::new(PingResponse { sent_at }))
@@ -110,9 +132,20 @@ impl FdbGateway for GatewayServer {
 
     async fn begin_transaction(
         &self,
-        _: Request<BeginTransactionRequest>,
+        request: Request<BeginTransactionRequest>,
     ) -> Result<Response<BeginTransactionResponse>, Status> {
         let start = Instant::now();
+        let span = tracing::info_span!(
+            "fdb.begin_transaction",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "BeginTransaction",
+            "db.system" = "foundationdb",
+            transaction_id = tracing::field::Empty,
+        );
+        span.set_parent(parent_cx(&request));
+        let _enter = span.enter();
+
         let result = (async {
             let trx = self.db.create_trx().map_err(|e| {
                 self.metrics
@@ -122,6 +155,7 @@ impl FdbGateway for GatewayServer {
                 Status::internal(e.to_string())
             })?;
             let id = uuid::Uuid::new_v4().to_string();
+            tracing::Span::current().record("transaction_id", &id);
             self.transactions.insert(
                 id.clone(),
                 (Instant::now(), Arc::new(Mutex::new(Some(trx)))),
@@ -140,6 +174,17 @@ impl FdbGateway for GatewayServer {
     async fn commit(&self, request: Request<CommitRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let id = request.into_inner().transaction_id;
+        let span = tracing::info_span!(
+            "fdb.commit",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Commit",
+            "db.system" = "foundationdb",
+            transaction_id = %id,
+        );
+        // No parent_cx available after into_inner(); the span still records the txn.
+        let _enter = span.enter();
+
         let result = (async {
             let (_, (_, entry)) = self
                 .transactions
@@ -165,6 +210,16 @@ impl FdbGateway for GatewayServer {
     async fn rollback(&self, request: Request<RollbackRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let id = request.into_inner().transaction_id;
+        let span = tracing::info_span!(
+            "fdb.rollback",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Rollback",
+            "db.system" = "foundationdb",
+            transaction_id = %id,
+        );
+        let _enter = span.enter();
+
         let result = self
             .transactions
             .remove(&id)
@@ -182,7 +237,21 @@ impl FdbGateway for GatewayServer {
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
         let start = Instant::now();
+        let parent = parent_cx(&request);
         let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.get",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Get",
+            "db.system" = "foundationdb",
+            "db.operation" = "get",
+            transaction_id = %req.transaction_id,
+            keys_count = req.keys.len(),
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
@@ -225,7 +294,21 @@ impl FdbGateway for GatewayServer {
 
     async fn set(&self, request: Request<SetRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let parent = parent_cx(&request);
         let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.set",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Set",
+            "db.system" = "foundationdb",
+            "db.operation" = "set",
+            transaction_id = %req.transaction_id,
+            keys_count = req.entries.len(),
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
@@ -254,7 +337,21 @@ impl FdbGateway for GatewayServer {
 
     async fn delete(&self, request: Request<DeleteRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let parent = parent_cx(&request);
         let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.delete",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Delete",
+            "db.system" = "foundationdb",
+            "db.operation" = "delete",
+            transaction_id = %req.transaction_id,
+            keys_count = req.keys.len(),
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
@@ -283,7 +380,20 @@ impl FdbGateway for GatewayServer {
         request: Request<GetRangeRequest>,
     ) -> Result<Response<Self::GetRangeStream>, Status> {
         let start = Instant::now();
+        let parent = parent_cx(&request);
         let req = request.into_inner();
+
+        let span = tracing::info_span!(
+            "fdb.get_range",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "GetRange",
+            "db.system" = "foundationdb",
+            "db.operation" = "get_range",
+            transaction_id = %req.transaction_id,
+            descending = req.descending,
+        );
+        span.set_parent(parent);
 
         let entry = self
             .get_entry(&req.transaction_id)
@@ -319,101 +429,106 @@ impl FdbGateway for GatewayServer {
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetRangePage, Status>>(4);
 
-        tokio::spawn(async move {
-            let mut total_fetched: usize = 0;
-            let mut ok = true;
-            // For ascending: advance low boundary after each page.
-            // For descending: advance high boundary downward after each page.
-            let mut current_low = low;
-            let mut current_high = high;
+        // The span is moved into the spawned task and covers the full stream
+        // lifetime, not just the initial request setup.
+        tokio::spawn(
+            async move {
+                let mut total_fetched: usize = 0;
+                let mut ok = true;
+                // For ascending: advance low boundary after each page.
+                // For descending: advance high boundary downward after each page.
+                let mut current_low = low;
+                let mut current_high = high;
 
-            loop {
-                let fetch_limit = match total_limit {
-                    Some(limit) => {
-                        let remaining = limit.saturating_sub(total_fetched);
-                        if remaining == 0 {
-                            break;
+                loop {
+                    let fetch_limit = match total_limit {
+                        Some(limit) => {
+                            let remaining = limit.saturating_sub(total_fetched);
+                            if remaining == 0 {
+                                break;
+                            }
+                            remaining.min(page_size)
                         }
-                        remaining.min(page_size)
-                    }
-                    None => page_size,
-                };
-
-                // Hold the lock for the full duration of the FDB page fetch.
-                let kvs = {
-                    let guard = entry.lock().await;
-                    let trx = match guard.as_ref() {
-                        Some(t) => t,
-                        None => {
-                            let _ = tx
-                                .send(Err(Status::failed_precondition("transaction consumed")))
-                                .await;
-                            ok = false;
-                            break;
-                        }
+                        None => page_size,
                     };
 
-                    let opt = RangeOption {
-                        limit: Some(fetch_limit),
-                        reverse: descending,
-                        mode: StreamingMode::WantAll,
-                        ..RangeOption::from((current_low.as_slice(), current_high.as_slice()))
+                    // Hold the lock for the full duration of the FDB page fetch.
+                    let kvs = {
+                        let guard = entry.lock().await;
+                        let trx = match guard.as_ref() {
+                            Some(t) => t,
+                            None => {
+                                let _ = tx
+                                    .send(Err(Status::failed_precondition("transaction consumed")))
+                                    .await;
+                                ok = false;
+                                break;
+                            }
+                        };
+
+                        let opt = RangeOption {
+                            limit: Some(fetch_limit),
+                            reverse: descending,
+                            mode: StreamingMode::WantAll,
+                            ..RangeOption::from((current_low.as_slice(), current_high.as_slice()))
+                        };
+
+                        match trx.get_range(&opt, 1, false).await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                metrics.fdb_errors.with_label_values(&["get_range"]).inc();
+                                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                                ok = false;
+                                break;
+                            }
+                        }
+                        // guard and opt drop here; kvs is returned as an owned value
                     };
 
-                    match trx.get_range(&opt, 1, false).await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            metrics.fdb_errors.with_label_values(&["get_range"]).inc();
-                            let _ = tx.send(Err(Status::internal(e.to_string()))).await;
-                            ok = false;
-                            break;
-                        }
+                    if kvs.is_empty() {
+                        break;
                     }
-                    // guard and opt drop here; kvs is returned as an owned value
-                };
 
-                if kvs.is_empty() {
-                    break;
+                    total_fetched += kvs.len();
+                    let last_key = kvs.last().unwrap().key().to_vec();
+
+                    // Advance boundary for the next page
+                    if descending {
+                        // Exclusive end = the key we just saw (stop before it next time)
+                        current_high = last_key;
+                    } else {
+                        // Exclusive start = the key just after the last one we saw
+                        let mut next_low = last_key;
+                        next_low.push(0x00); // lexicographically next key in FDB
+                        current_low = next_low;
+                    }
+
+                    let results: Vec<KeyValue> = kvs
+                        .iter()
+                        .map(|kv| KeyValue {
+                            key: Some(Key {
+                                packed: kv.key().to_vec(),
+                            }),
+                            value: kv.value().to_vec(),
+                        })
+                        .collect();
+
+                    metrics.range_results.inc_by(results.len() as f64);
+                    metrics.range_pages.inc();
+
+                    if tx.send(Ok(GetRangePage { results })).await.is_err() {
+                        break; // client disconnected
+                    }
+
+                    if kvs.len() < fetch_limit {
+                        break; // fewer results than requested — last page
+                    }
                 }
 
-                total_fetched += kvs.len();
-                let last_key = kvs.last().unwrap().key().to_vec();
-
-                // Advance boundary for the next page
-                if descending {
-                    // Exclusive end = the key we just saw (stop before it next time)
-                    current_high = last_key;
-                } else {
-                    // Exclusive start = the key just after the last one we saw
-                    let mut next_low = last_key;
-                    next_low.push(0x00); // lexicographically next key in FDB
-                    current_low = next_low;
-                }
-
-                let results: Vec<KeyValue> = kvs
-                    .iter()
-                    .map(|kv| KeyValue {
-                        key: Some(Key {
-                            packed: kv.key().to_vec(),
-                        }),
-                        value: kv.value().to_vec(),
-                    })
-                    .collect();
-
-                metrics.range_results.inc_by(results.len() as f64);
-                metrics.range_pages.inc();
-
-                if tx.send(Ok(GetRangePage { results })).await.is_err() {
-                    break; // client disconnected
-                }
-
-                if kvs.len() < fetch_limit {
-                    break; // fewer results than requested — last page
-                }
+                metrics.record_rpc("get_range", start, ok);
             }
-
-            metrics.record_rpc("get_range", start, ok);
-        });
+            .instrument(span),
+        );
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
@@ -425,7 +540,19 @@ impl FdbGateway for GatewayServer {
         request: Request<ExecutePipelineRequest>,
     ) -> Result<Response<ExecutePipelineResponse>, Status> {
         let start = Instant::now();
+        let parent = parent_cx(&request);
         let cmds = request.into_inner().commands;
+
+        let span = tracing::info_span!(
+            "fdb.execute_pipeline",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "ExecutePipeline",
+            "db.system" = "foundationdb",
+            commands_count = cmds.len(),
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
 
         let result = (async {
             let mut trx = Some(self.db.create_trx().map_err(|e| {

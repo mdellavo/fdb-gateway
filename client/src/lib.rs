@@ -210,6 +210,7 @@ pub mod tuple;
 pub mod types;
 
 mod interceptor;
+mod otel;
 mod proto {
     tonic::include_proto!("fdb_gateway.v1");
 }

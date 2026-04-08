@@ -4,18 +4,51 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::routing::get;
 use prometheus::{Registry, TextEncoder};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::metrics::Metrics;
+use fdb_gateway::otel::{init_tracer, TracingInterceptor};
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
 use tonic::transport::{Identity, ServerTlsConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // Initialise the OTel tracer provider before the tracing subscriber so the
+    // OTel layer is wired up from the very first log line. When OTEL_SDK_DISABLED
+    // or the OTLP endpoint is unreachable the gateway still starts — we just log
+    // a warning and continue without distributed tracing.
+    let tracer_provider = match init_tracer() {
+        Ok(p) => {
+            tracing::debug!("OpenTelemetry OTLP exporter initialised");
+            Some(p)
+        }
+        Err(e) => {
+            // Emit after subscriber init below.
+            eprintln!("warn: OpenTelemetry disabled: {e}");
+            None
+        }
+    };
+
+    let env_filter = tracing_subscriber::EnvFilter::from_default_env();
+
+    if let Some(ref provider) = tracer_provider {
+        use opentelemetry::trace::TracerProvider as _;
+        let tracer = provider.tracer("fdb-gateway");
+        let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(otel_layer)
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(env_filter)
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
 
     // SAFETY: called once at process start before any FDB operations
     let _network = unsafe { foundationdb::boot() };
@@ -50,7 +83,13 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("fdb-gateway listening on {}", addr);
     tracing::info!("metrics listening on http://{}/metrics", metrics_addr);
 
-    let mut builder = tonic::transport::Server::builder();
+    // TracingInterceptor (outer) runs first: extracts traceparent and stores
+    // the OTel Context in request extensions before auth runs.
+    let mut builder =
+        tonic::transport::Server::builder().layer(tonic::service::interceptor(TracingInterceptor));
+
+    // Wrap the gateway service with the auth interceptor (inner layer).
+    let gateway_svc = FdbGatewayServer::with_interceptor(svc, auth_interceptor);
 
     match (
         std::env::var("TLS_CERT_FILE").ok(),
@@ -64,19 +103,23 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("TLS enabled (cert: {cert_path}, key: {key_path})");
             builder
                 .tls_config(tls)?
-                .add_service(FdbGatewayServer::with_interceptor(svc, auth_interceptor))
+                .add_service(gateway_svc)
                 .serve(addr)
                 .await?;
         }
         (None, None) => {
             tracing::info!("TLS not configured, serving plaintext");
-            builder
-                .add_service(FdbGatewayServer::with_interceptor(svc, auth_interceptor))
-                .serve(addr)
-                .await?;
+            builder.add_service(gateway_svc).serve(addr).await?;
         }
         _ => {
             anyhow::bail!("TLS_CERT_FILE and TLS_KEY_FILE must both be set or both be unset");
+        }
+    }
+
+    // Flush any buffered spans before exit.
+    if let Some(provider) = tracer_provider {
+        if let Err(e) = provider.shutdown() {
+            tracing::warn!("OTel tracer shutdown error: {e}");
         }
     }
 

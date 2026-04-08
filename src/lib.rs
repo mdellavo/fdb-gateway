@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod metrics;
+pub mod otel;
 pub mod server;
 
 pub mod proto {

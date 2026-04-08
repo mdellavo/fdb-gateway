@@ -106,8 +106,13 @@ async fn start_server_inspectable() -> (
 }
 
 /// Return a key that is unique to this test run (uses a UUID prefix).
+///
+/// Keys are prefixed with `\x01` to guarantee they never start with `\xFF`,
+/// which FDB reserves for its system keyspace and rejects with
+/// `key_outside_legal_range` (error 2000).
 fn test_key(suffix: &[u8]) -> Key {
-    let mut packed = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let mut packed = vec![0x01u8];
+    packed.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
     packed.extend_from_slice(suffix);
     Key { packed }
 }
