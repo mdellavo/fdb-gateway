@@ -11,18 +11,64 @@ class Transaction:
     """
     Proxy for a server-side FDB transaction.
 
+    Obtain via :meth:`FdbGatewayClient.start_transaction`. The gateway holds
+    the underlying FDB transaction; this object carries only the UUID used to
+    reference it.
+
     Supports use as a context manager — commits on clean exit, rolls back
     on exception::
 
         with client.start_transaction() as tr:
             tr.set([(Key(["ns", "k"]), Value(b"v"))])
         # auto-committed
+
+    **Keyspace prefixes**
+
+    Pass ``prefix`` to scope all key operations to a namespace. Every key sent
+    to the server is prepended with the prefix bytes, and the prefix is stripped
+    from every key returned — so application code works with prefix-relative
+    keys throughout::
+
+        with client.start_transaction(prefix="users") as tr:
+            tr.set([(Key([42, "name"]), Value(b"Alice"))])
+            # stored as Key(["users", 42, "name"])
+
+            results = tr.get([Key([42, "name"])])
+            # results[0][0] == Key([42, "name"])  ← prefix stripped
+
+            for key, val in tr.get_range(Key([42]), Key([43])):
+                print(key)  # Key([42, "name"]), Key([42, "age"]), ...
+
+    ``prefix`` can be any FDB-tuple-encodable value (``str``, ``int``,
+    ``bytes``) or a :class:`Key` for multi-element prefixes::
+
+        with client.start_transaction(prefix=Key(["app", "v2"])) as tr:
+            tr.set([(Key(["counter"]), Value(b"\\x01"))])
+            # stored as Key(["app", "v2", "counter"])
     """
 
-    def __init__(self, stub: pb2_grpc.FdbGatewayStub, transaction_id: str) -> None:
+    def __init__(
+        self,
+        stub: pb2_grpc.FdbGatewayStub,
+        transaction_id: str,
+        *,
+        prefix: Key | str | bytes | int | None = None,
+    ) -> None:
         self._stub = stub
         self._id = transaction_id
         self._done = False
+        if prefix is None:
+            self._prefix: Key | None = None
+        elif isinstance(prefix, Key):
+            self._prefix = prefix
+        else:
+            self._prefix = Key([prefix])
+
+    def _full_key(self, k: Key) -> Key:
+        return Key([*self._prefix, *k]) if self._prefix is not None else k
+
+    def _strip_prefix(self, k: Key) -> Key:
+        return Key(k[len(self._prefix) :]) if self._prefix is not None else k
 
     def _check(self) -> None:
         if self._done:
@@ -34,19 +80,22 @@ class Transaction:
         """
         Fetch multiple keys in one round-trip.
 
-        Returns a list of (key, value) tuples in the same order as the input.
-        A missing key has ``None`` as the value.
+        Returns a list of ``(key, value)`` tuples in the same order as the
+        input. A missing key has ``None`` as the value.
+
+        When a keyspace prefix is set, keys are sent to the server with the
+        prefix prepended, and returned keys have the prefix stripped.
         """
         self._check()
         resp = self._stub.Get(
             pb2.GetRequest(
                 transaction_id=self._id,
-                keys=[pb2.Key(packed=k.pack()) for k in keys],
+                keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
             )
         )
         return [
             (
-                Key.unpack(r.key.packed),
+                self._strip_prefix(Key.unpack(r.key.packed)),
                 Value(r.value) if r.HasField("value") else None,
             )
             for r in resp.results
@@ -59,7 +108,8 @@ class Transaction:
             pb2.SetRequest(
                 transaction_id=self._id,
                 entries=[
-                    pb2.KeyValue(key=pb2.Key(packed=k.pack()), value=v.value) for k, v in entries
+                    pb2.KeyValue(key=pb2.Key(packed=self._full_key(k).pack()), value=v.value)
+                    for k, v in entries
                 ],
             )
         )
@@ -70,7 +120,7 @@ class Transaction:
         self._stub.Delete(
             pb2.DeleteRequest(
                 transaction_id=self._id,
-                keys=[pb2.Key(packed=k.pack()) for k in keys],
+                keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
             )
         )
 
@@ -90,25 +140,32 @@ class Transaction:
         iterator regardless of how many pages the server sends.
 
         Args:
-            low:        Start key (inclusive).
-            high:       End key (exclusive).
+            low:        Start key (inclusive). Prefix-relative when a keyspace prefix is set.
+            high:       End key (exclusive). Prefix-relative when a keyspace prefix is set.
             limit:      Maximum total results (0 = no limit).
             descending: If True, iterate from high to low.
             page_size:  Server-side page size hint (0 = server default 1000).
+
+        When a keyspace prefix is set, ``low`` and ``high`` are sent to the
+        server with the prefix prepended, and yielded keys have the prefix
+        stripped.
         """
         self._check()
         stream = self._stub.GetRange(
             pb2.GetRangeRequest(
                 transaction_id=self._id,
-                low=pb2.Key(packed=low.pack()),
-                high=pb2.Key(packed=high.pack()),
+                low=pb2.Key(packed=self._full_key(low).pack()),
+                high=pb2.Key(packed=self._full_key(high).pack()),
                 limit=limit,
                 descending=descending,
                 page_size=page_size,
             )
         )
         for page in stream:
-            yield from ((Key.unpack(kv.key.packed), Value(kv.value)) for kv in page.results)
+            yield from (
+                (self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value))
+                for kv in page.results
+            )
 
     # ---- Lifecycle ----
 

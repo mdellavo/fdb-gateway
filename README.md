@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, pipeline (batch) transactions, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -60,6 +60,25 @@ for await (const [key, val] of tr3.getRange(Key.pack("users"), Key.pack("users\x
 await tr3.commit();
 
 client.close();
+```
+
+**Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
+
+```typescript
+// All keys in this transaction are stored as ("users", ...)
+const tr = await client.begin({ prefix: Key.pack("users") });
+await tr.set([
+  [Key.pack(42, "name"), new Value("Alice")],  // stored as ("users", 42, "name")
+  [Key.pack(42, "age"),  new Value("30")],     // stored as ("users", 42, "age")
+]);
+await tr.commit();
+
+// Range scan within the keyspace — bounds and results are prefix-relative
+const tr2 = await client.begin({ prefix: Key.pack("users") });
+for await (const [key, val] of tr2.getRange(Key.pack(42), Key.pack(43))) {
+  console.log(key.unpack()); // [42, "name"], [42, "age"], ...
+}
+await tr2.commit();
 ```
 
 **`transactional` helper** — commits on success, rolls back on error, retries on FDB conflict:
@@ -129,6 +148,26 @@ with FdbGatewayClient("localhost:50051") as client:
         for key, val in tr.get_range(Key(["users"]), Key(["users\x00"])):
             print(key, val.value)
 
+```
+
+**Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
+
+```python
+# All keys in this transaction are stored as Key(["users", ...])
+with client.start_transaction(prefix="users") as tr:
+    tr.set([
+        (Key([42, "name"]), Value(b"Alice")),  # stored as Key(["users", 42, "name"])
+        (Key([42, "age"]),  Value(b"\x1e")),   # stored as Key(["users", 42, "age"])
+    ])
+
+# Range scan within the keyspace — results have the prefix stripped
+with client.start_transaction(prefix="users") as tr:
+    for key, val in tr.get_range(Key([42]), Key([43])):
+        print(key)  # Key([42, "name"]), Key([42, "age"]), ...
+
+# prefix= also accepts a Key for multi-element prefixes
+with client.start_transaction(prefix=Key(["app", "v2"])) as tr:
+    tr.set([(Key(["counter"]), Value(b"\x01"))])
 ```
 
 **Pipeline** — bundle multiple operations into a single round-trip:
@@ -276,6 +315,33 @@ async fn main() -> fdb_gateway_client::Result<()> {
     Ok(())
 }
 ```
+
+**Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
+
+```rust
+// All keys in this transaction are stored as ("users", ...)
+let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+tr.set(&[
+    (Key::from_tuple((42i64, "name")), Value::from("Alice")), // stored as ("users", 42, "name")
+    (Key::from_tuple((42i64, "age")),  Value::from("30")),    // stored as ("users", 42, "age")
+]).await?;
+tr.commit().await?;
+
+// Range scan within the keyspace — results have the prefix stripped
+let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+let mut stream = tr.get_range(
+    Key::from_tuple((42i64,)),
+    Key::from_tuple((43i64,)),
+    RangeOptions::default(),
+).await?;
+while let Some((key, val)) = stream.next().await.transpose()? {
+    let (id, field): (i64, String) = key.unpack_tuple().unwrap();
+    println!("{id}/{field} = {:?}", val);
+}
+tr.commit().await?;
+```
+
+The sync client exposes the same method: `client.begin_with_prefix(prefix: Key)`.
 
 **`transactional` helper** — retries on FDB conflict:
 

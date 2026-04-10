@@ -23,13 +23,33 @@ import { Key, Value } from "./types";
  *
  * For automatic conflict retry, prefer {@link FdbGatewayClient.transactional}.
  *
+ * ## Keyspace prefixes
+ *
+ * Pass `{ prefix }` to {@link FdbGatewayClient.begin} to scope all key
+ * operations to a namespace. Keys are sent to the server with the prefix
+ * prepended, and the prefix is stripped from every key returned — so
+ * application code works with prefix-relative keys throughout.
+ *
  * @example
  * ```ts
- * // Read-write transaction
+ * // Plain read-write transaction
  * const tr = await client.begin();
  * const [existing] = await tr.get([Key.pack("counter")]);
  * const n = existing ? existing.bytes.readUInt32BE() : 0;
  * await tr.set([[Key.pack("counter"), new Value(Buffer.from([n + 1]))]]);
+ * await tr.commit();
+ * ```
+ *
+ * @example
+ * ```ts
+ * // Keyspace-scoped transaction
+ * const tr = await client.begin({ prefix: Key.pack("users") });
+ * await tr.set([[Key.pack(42, "name"), new Value("Alice")]]);
+ * // stored as ("users", 42, "name")
+ *
+ * for await (const [key, val] of tr.getRange(Key.pack(42), Key.pack(43))) {
+ *   console.log(key.unpack()); // [42, "name"], [42, "age"], ...
+ * }
  * await tr.commit();
  * ```
  */
@@ -47,8 +67,14 @@ export class Transaction {
   constructor(
     private readonly stub: ProtoClient,
     id: string,
+    private readonly prefix?: Buffer,
   ) {
     this.id = id;
+  }
+
+  private prefixed(k: Key): Key {
+    if (!this.prefix) return k;
+    return new Key(Buffer.concat([this.prefix, k.packed]));
   }
 
   private check(): Error | null {
@@ -81,7 +107,7 @@ export class Transaction {
       this.stub.get(
         GetRequest.create({
           transactionId: this.id,
-          keys: keys.map((k) => ProtoKey.create({ packed: k.packed })),
+          keys: keys.map((k) => ProtoKey.create({ packed: this.prefixed(k).packed })),
         }),
         (err, response) => {
           if (err) return reject(err);
@@ -109,7 +135,7 @@ export class Transaction {
           transactionId: this.id,
           entries: entries.map(([k, v]) =>
             KeyValue.create({
-              key: ProtoKey.create({ packed: k.packed }),
+              key: ProtoKey.create({ packed: this.prefixed(k).packed }),
               value: v.bytes,
             }),
           ),
@@ -137,7 +163,7 @@ export class Transaction {
       this.stub.delete(
         DeleteRequest.create({
           transactionId: this.id,
-          keys: keys.map((k) => ProtoKey.create({ packed: k.packed })),
+          keys: keys.map((k) => ProtoKey.create({ packed: this.prefixed(k).packed })),
         }),
         (err) => {
           if (err) return reject(err);
@@ -186,14 +212,17 @@ export class Transaction {
     }
     const stub = this.stub;
     const id = this.id;
+    const pfx = this.prefix;
+    const fullKey = (k: Key): Key => (pfx ? new Key(Buffer.concat([pfx, k.packed])) : k);
+    const stripKey = (k: Key): Key => (pfx ? new Key(k.packed.subarray(pfx.length)) : k);
 
     return {
       [Symbol.asyncIterator](): AsyncIterator<[Key, Value]> {
         const stream: ClientReadableStream<GetRangePage> = stub.getRange(
           GetRangeRequest.create({
             transactionId: id,
-            low: ProtoKey.create({ packed: low.packed }),
-            high: ProtoKey.create({ packed: high.packed }),
+            low: ProtoKey.create({ packed: fullKey(low).packed }),
+            high: ProtoKey.create({ packed: fullKey(high).packed }),
             limit: opts.limit ?? 0,
             descending: opts.descending ?? false,
             pageSize: opts.pageSize ?? 0,
@@ -212,7 +241,10 @@ export class Transaction {
 
         stream.on("data", (page: GetRangePage) => {
           for (const kv of page.results) {
-            buffer.push([new Key(kv.key?.packed ?? Buffer.alloc(0)), new Value(kv.value)]);
+            buffer.push([
+              stripKey(new Key(kv.key?.packed ?? Buffer.alloc(0))),
+              new Value(kv.value),
+            ]);
           }
           wake();
         });

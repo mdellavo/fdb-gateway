@@ -21,10 +21,11 @@ pub type KeyValueStream = Pin<Box<dyn Stream<Item = Result<(Key, Value)>> + Send
 
 /// A handle to a server-side FDB transaction.
 ///
-/// Obtain via [`crate::AsyncFdbGatewayClient::begin`]. Each `AsyncTransaction` wraps a
-/// UUID that refers to a transaction held by the gateway. The server commits or
-/// rolls it back when you call [`commit`](AsyncTransaction::commit) or
-/// [`rollback`](AsyncTransaction::rollback); after either call the struct is
+/// Obtain via [`crate::AsyncFdbGatewayClient::begin`] or
+/// [`crate::AsyncFdbGatewayClient::begin_with_prefix`]. Each `AsyncTransaction`
+/// wraps a UUID that refers to a transaction held by the gateway. The server
+/// commits or rolls it back when you call [`commit`](AsyncTransaction::commit)
+/// or [`rollback`](AsyncTransaction::rollback); after either call the struct is
 /// consumed and cannot be reused.
 ///
 /// # Drop warning
@@ -39,7 +40,17 @@ pub type KeyValueStream = Pin<Box<dyn Stream<Item = Result<(Key, Value)>> + Send
 /// Use [`crate::AsyncFdbGatewayClient::transactional`] to automatically retry when
 /// FDB returns an `ABORTED` conflict error.
 ///
-/// # Example
+/// # Keyspace prefixes
+///
+/// Create a prefix-scoped transaction with
+/// [`AsyncFdbGatewayClient::begin_with_prefix`]. Every key passed to
+/// [`get`](AsyncTransaction::get), [`set`](AsyncTransaction::set),
+/// [`delete`](AsyncTransaction::delete), and
+/// [`get_range`](AsyncTransaction::get_range) is sent to the server with the
+/// prefix prepended; results from `get_range` have the prefix stripped so
+/// application code works entirely with prefix-relative keys.
+///
+/// # Examples
 ///
 /// ```no_run
 /// # async fn example() -> fdb_gateway_client::Result<()> {
@@ -47,10 +58,17 @@ pub type KeyValueStream = Pin<Box<dyn Stream<Item = Result<(Key, Value)>> + Send
 ///
 /// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
 ///
+/// // Plain transaction
 /// let mut tr = client.begin().await?;
 /// tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
 /// let vals = tr.get(&[Key::from("k")]).await?;
 /// assert_eq!(vals[0], Some(Value::from("v")));
+/// tr.commit().await?;
+///
+/// // Keyspace-scoped transaction
+/// let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+/// tr.set(&[(Key::from_tuple((42i64, "name")), Value::from("Alice"))]).await?;
+/// // stored as ("users", 42, "name")
 /// tr.commit().await?;
 /// # Ok(())
 /// # }
@@ -59,6 +77,7 @@ pub struct AsyncTransaction {
     pub(crate) stub: Stub,
     pub(crate) id: String,
     pub(crate) finished: bool,
+    prefix: Option<Bytes>,
 }
 
 impl AsyncTransaction {
@@ -67,6 +86,28 @@ impl AsyncTransaction {
             stub,
             id,
             finished: false,
+            prefix: None,
+        }
+    }
+
+    pub(crate) fn new_with_prefix(stub: Stub, id: String, prefix: Bytes) -> Self {
+        Self {
+            stub,
+            id,
+            finished: false,
+            prefix: Some(prefix),
+        }
+    }
+
+    fn prefixed(&self, k: &Key) -> Key {
+        match &self.prefix {
+            None => k.clone(),
+            Some(p) => {
+                let mut v = Vec::with_capacity(p.len() + k.0.len());
+                v.extend_from_slice(p);
+                v.extend_from_slice(&k.0);
+                Key(Bytes::from(v))
+            }
         }
     }
 
@@ -86,7 +127,7 @@ impl AsyncTransaction {
                 keys: keys
                     .iter()
                     .map(|k| proto::Key {
-                        packed: k.0.to_vec(),
+                        packed: self.prefixed(k).0.to_vec(),
                     })
                     .collect(),
             })
@@ -109,7 +150,7 @@ impl AsyncTransaction {
                     .iter()
                     .map(|(k, v)| KeyValue {
                         key: Some(proto::Key {
-                            packed: k.0.to_vec(),
+                            packed: self.prefixed(k).0.to_vec(),
                         }),
                         value: v.0.to_vec(),
                     })
@@ -127,7 +168,7 @@ impl AsyncTransaction {
                 keys: keys
                     .iter()
                     .map(|k| proto::Key {
-                        packed: k.0.to_vec(),
+                        packed: self.prefixed(k).0.to_vec(),
                     })
                     .collect(),
             })
@@ -177,10 +218,10 @@ impl AsyncTransaction {
             .get_range(GetRangeRequest {
                 transaction_id: self.id.clone(),
                 low: Some(proto::Key {
-                    packed: low.0.to_vec(),
+                    packed: self.prefixed(&low).0.to_vec(),
                 }),
                 high: Some(proto::Key {
-                    packed: high.0.to_vec(),
+                    packed: self.prefixed(&high).0.to_vec(),
                 }),
                 limit: opts.limit,
                 descending: opts.descending,
@@ -189,12 +230,18 @@ impl AsyncTransaction {
             .await?
             .into_inner();
 
+        let prefix = self.prefix.clone();
         let flat: KeyValueStream = Box::pin(
             streaming
                 .map_err(crate::error::Error::Status)
-                .map_ok(|page| {
-                    futures::stream::iter(page.results.into_iter().map(|kv| {
-                        let key = Key(Bytes::from(kv.key.map(|k| k.packed).unwrap_or_default()));
+                .map_ok(move |page| {
+                    let prefix = prefix.clone();
+                    futures::stream::iter(page.results.into_iter().map(move |kv| {
+                        let raw = Key(Bytes::from(kv.key.map(|k| k.packed).unwrap_or_default()));
+                        let key = match &prefix {
+                            None => raw,
+                            Some(p) => Key(raw.0.slice(p.len()..)),
+                        };
                         let val = Value(Bytes::from(kv.value));
                         Ok::<_, crate::error::Error>((key, val))
                     }))

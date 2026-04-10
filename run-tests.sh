@@ -40,7 +40,7 @@ run_rust() {
 
     FDB_CLUSTER_FILE="$(docker compose -f "$REPO_ROOT/docker-compose.yml" \
         exec fdb cat /etc/foundationdb/fdb.cluster 2>/dev/null | tr -d '\r')"
-    CLUSTER_FILE="$(mktemp /tmp/fdb-XXXXXX.cluster)"
+    CLUSTER_FILE="$(mktemp /tmp/fdb-XXXXXX)"
     echo "$FDB_CLUSTER_FILE" > "$CLUSTER_FILE"
     trap 'rm -f "$CLUSTER_FILE"' RETURN
 

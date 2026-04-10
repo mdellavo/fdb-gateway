@@ -10,6 +10,7 @@ use crate::interceptor::{BearerInterceptor, Stub};
 use crate::pipeline::PipelineBuilder;
 use crate::proto::fdb_gateway_client::FdbGatewayClient as ProtoClient;
 use crate::proto::{BeginTransactionRequest, PingRequest};
+use crate::types::Key;
 
 /// Async gRPC client for fdb-gateway.
 ///
@@ -104,6 +105,41 @@ impl AsyncFdbGatewayClient {
         Ok(AsyncTransaction::new(
             self.stub.clone(),
             resp.transaction_id,
+        ))
+    }
+
+    /// Open a new server-side FDB transaction scoped to a keyspace prefix.
+    ///
+    /// All key operations on the returned transaction automatically prepend
+    /// `prefix` to every key sent to the server, and strip it from every key
+    /// returned. Application code works entirely with prefix-relative keys.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example() -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
+    ///
+    /// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+    ///
+    /// let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+    /// tr.set(&[(Key::from_tuple((42i64, "name")), Value::from("Alice"))]).await?;
+    /// // stored as Key::from_tuple(("users", 42i64, "name"))
+    /// tr.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn begin_with_prefix(&self, prefix: Key) -> Result<AsyncTransaction> {
+        let resp = self
+            .stub
+            .clone()
+            .begin_transaction(BeginTransactionRequest {})
+            .await?
+            .into_inner();
+        Ok(AsyncTransaction::new_with_prefix(
+            self.stub.clone(),
+            resp.transaction_id,
+            prefix.into_bytes(),
         ))
     }
 

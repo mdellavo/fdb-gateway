@@ -112,6 +112,46 @@
 //! # }
 //! ```
 //!
+//! ## Keyspace prefixes
+//!
+//! [`AsyncFdbGatewayClient::begin_with_prefix`] (and its sync counterpart
+//! [`FdbGatewayClient::begin_with_prefix`]) opens a transaction scoped to a
+//! key prefix. Every key sent to the server is prepended with the prefix bytes,
+//! and results returned by [`AsyncTransaction::get_range`] have the prefix
+//! stripped — so application code works entirely with prefix-relative keys.
+//!
+//! ```no_run
+//! # async fn example() -> fdb_gateway_client::Result<()> {
+//! use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value, RangeOptions};
+//! use futures::StreamExt;
+//!
+//! let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+//!
+//! let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+//! tr.set(&[
+//!     (Key::from_tuple((42i64, "name")), Value::from("Alice")),
+//!     (Key::from_tuple((42i64, "age")),  Value::from("30")),
+//! ]).await?;
+//! // keys stored as ("users", 42i64, "name") and ("users", 42i64, "age")
+//! tr.commit().await?;
+//!
+//! // Range scan — bounds and results are prefix-relative
+//! let mut tr = client.begin_with_prefix(Key::from_tuple(("users",))).await?;
+//! let mut stream = tr.get_range(
+//!     Key::from_tuple((42i64,)),
+//!     Key::from_tuple((43i64,)),
+//!     RangeOptions::default(),
+//! ).await?;
+//! while let Some(item) = stream.next().await {
+//!     let (key, val) = item?;
+//!     let (id, field): (i64, String) = key.unpack_tuple().unwrap();
+//!     println!("{id}/{field} = {:?}", val);
+//! }
+//! tr.commit().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! ## Conflict retry
 //!
 //! [`AsyncFdbGatewayClient::transactional`] (and its sync counterpart) wraps a

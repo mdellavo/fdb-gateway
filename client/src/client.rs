@@ -85,6 +85,17 @@ impl FdbGatewayClient {
         })
     }
 
+    /// Open a new server-side FDB transaction scoped to a keyspace prefix.
+    ///
+    /// See [`AsyncFdbGatewayClient::begin_with_prefix`] for full documentation.
+    pub fn begin_with_prefix(&self, prefix: crate::Key) -> Result<Transaction> {
+        let tr = self.rt.block_on(self.inner.begin_with_prefix(prefix))?;
+        Ok(Transaction {
+            inner: tr,
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
     /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.
     ///
     /// Call [`PipelineBuilder`] methods to add commands, then call

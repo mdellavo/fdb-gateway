@@ -163,13 +163,27 @@ export class FdbGatewayClient {
    * {@link Transaction.commit} or {@link Transaction.rollback} on the returned
    * object to end it.
    *
+   * @param opts.prefix - Optional keyspace prefix. When provided, every key
+   *   sent to the server is prepended with these bytes, and the prefix is
+   *   stripped from every key returned. Application code works with
+   *   prefix-relative keys throughout.
+   *
    * @returns A `Promise` that resolves to a fresh {@link Transaction}.
+   *
+   * @example
+   * ```ts
+   * // Scoped to the "users" namespace
+   * const tr = await client.begin({ prefix: Key.pack("users") });
+   * await tr.set([[Key.pack(42, "name"), new Value("Alice")]]);
+   * // key stored as ("users", 42, "name")
+   * await tr.commit();
+   * ```
    */
-  begin(): Promise<Transaction> {
+  begin(opts?: { prefix?: Key }): Promise<Transaction> {
     return new Promise((resolve, reject) => {
       this.stub.beginTransaction(BeginTransactionRequest.create({}), (err, response) => {
         if (err) return reject(err);
-        resolve(new Transaction(this.stub, response.transactionId));
+        resolve(new Transaction(this.stub, response.transactionId, opts?.prefix?.packed));
       });
     });
   }

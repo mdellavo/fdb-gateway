@@ -443,3 +443,123 @@ async fn sync_transactional() {
     .await
     .unwrap();
 }
+
+// ── Keyspace prefix tests ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_prefix_set_get() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns_str = Uuid::new_v4().to_string();
+    let ns = Key::from_tuple((ns_str.as_str(),));
+    let user_key = Key::from_tuple((42i64, "name"));
+    let val = Value::from("Alice");
+
+    let mut tr = client.begin_with_prefix(ns.clone()).await.unwrap();
+    tr.set(&[(user_key.clone(), val.clone())]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Read back through prefixed transaction
+    let mut tr = client.begin_with_prefix(ns.clone()).await.unwrap();
+    let results = tr.get(&[user_key.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(results[0], Some(val.clone()));
+
+    // Full key stored correctly — visible via unprefixed transaction
+    let full_key = Key::from_tuple((ns_str.as_str(), 42i64, "name"));
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[full_key]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(results[0], Some(val));
+}
+
+#[tokio::test]
+async fn async_prefix_isolation() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns_a = Key::from_tuple((Uuid::new_v4().to_string().as_str(),));
+    let ns_b = Key::from_tuple((Uuid::new_v4().to_string().as_str(),));
+    let key = Key::from_tuple(("k",));
+
+    let mut tr = client.begin_with_prefix(ns_a).await.unwrap();
+    tr.set(&[(key.clone(), Value::from("from-a"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin_with_prefix(ns_b).await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(results[0], None);
+}
+
+#[tokio::test]
+async fn async_prefix_get_range() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Key::from_tuple((Uuid::new_v4().to_string().as_str(),));
+
+    let mut tr = client.begin_with_prefix(ns.clone()).await.unwrap();
+    tr.set(&[
+        (Key::from_tuple(("a",)), Value::from("1")),
+        (Key::from_tuple(("b",)), Value::from("2")),
+        (Key::from_tuple(("c",)), Value::from("3")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin_with_prefix(ns).await.unwrap();
+    let mut stream = tr
+        .get_range(
+            Key::from_tuple(("a",)),
+            Key::from_tuple(("c\x00",)),
+            RangeOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    let mut results = Vec::new();
+    while let Some(item) = stream.next().await {
+        results.push(item.unwrap());
+    }
+    tr.commit().await.unwrap();
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].0, Key::from_tuple(("a",)));
+    assert_eq!(results[1].0, Key::from_tuple(("b",)));
+    assert_eq!(results[2].0, Key::from_tuple(("c",)));
+}
+
+#[tokio::test]
+async fn sync_prefix_set_get() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let ns_str = Uuid::new_v4().to_string();
+        let ns = Key::from_tuple((ns_str.as_str(),));
+        let user_key = Key::from_tuple((42i64, "name"));
+        let val = Value::from("SyncAlice");
+
+        let mut tr = client.begin_with_prefix(ns.clone()).unwrap();
+        tr.set(&[(user_key.clone(), val.clone())]).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin_with_prefix(ns).unwrap();
+        let results = tr.get(&[user_key]).unwrap();
+        tr.commit().unwrap();
+        assert_eq!(results[0], Some(val));
+    })
+    .await
+    .unwrap();
+}
