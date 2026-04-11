@@ -9,10 +9,10 @@ use futures::{Stream, TryStreamExt};
 use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
-    self, CommitRequest, DeleteRequest, GetRangeRequest, GetRequest, KeyValue, RollbackRequest,
-    SetRequest,
+    self, ClearRangeRequest, CommitRequest, DeleteRequest, GetRangeRequest, GetRequest, KeyValue,
+    RollbackRequest, SetRequest,
 };
-use crate::types::{Key, RangeOptions, TransactionMetrics, Value};
+use crate::types::{strinc, Key, RangeOptions, TransactionMetrics, Value};
 
 /// Lazy stream of `(Key, Value)` pairs returned by [`AsyncTransaction::get_range`].
 ///
@@ -251,6 +251,70 @@ impl AsyncTransaction {
         Ok(())
     }
 
+    /// Atomically delete all keys in the range `[low, high)`.
+    ///
+    /// This is a server-side range deletion — far more efficient than fetching
+    /// and deleting individual keys. The deletion is applied within this
+    /// transaction; it takes effect when the transaction is committed.
+    pub async fn clear_range(&mut self, low: Key, high: Key) -> Result<()> {
+        self.stub
+            .clear_range(ClearRangeRequest {
+                transaction_id: self.id.clone(),
+                low: Some(proto::Key {
+                    packed: self.prefixed(&low).0.to_vec(),
+                }),
+                high: Some(proto::Key {
+                    packed: self.prefixed(&high).0.to_vec(),
+                }),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Atomically delete all keys with the given prefix.
+    ///
+    /// Equivalent to `clear_range(prefix, strinc(prefix))`. When a keyspace
+    /// prefix is set on this transaction, the bounds are computed on the full
+    /// key (keyspace prefix + `prefix`), so the deletion covers exactly the
+    /// keys that would be returned by `get_range_prefix(prefix, ...)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if every byte of the (prefixed) key is `0xFF`.
+    pub async fn clear_range_prefix(&mut self, prefix: Key) -> Result<()> {
+        let low_bytes = self.prefixed(&prefix).0.to_vec();
+        let high_bytes = strinc(&low_bytes).expect("prefix must not be all 0xFF bytes");
+        self.stub
+            .clear_range(ClearRangeRequest {
+                transaction_id: self.id.clone(),
+                low: Some(proto::Key { packed: low_bytes }),
+                high: Some(proto::Key { packed: high_bytes }),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Stream all key-value pairs whose keys begin with `prefix`.
+    ///
+    /// Equivalent to `get_range(prefix, strinc(prefix), opts)`. When a keyspace
+    /// prefix is set on this transaction, the bounds are computed on the full
+    /// key so the scan covers all keys under `keyspace_prefix + prefix`; the
+    /// returned keys have the keyspace prefix stripped (same as `get_range`),
+    /// but the `prefix` argument bytes remain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if every byte of the (prefixed) key is `0xFF`.
+    pub async fn get_range_prefix(
+        &mut self,
+        prefix: Key,
+        opts: RangeOptions,
+    ) -> Result<KeyValueStream> {
+        let low_bytes = self.prefixed(&prefix).0.to_vec();
+        let high_bytes = strinc(&low_bytes).expect("prefix must not be all 0xFF bytes");
+        self.get_range_raw(low_bytes, high_bytes, opts).await
+    }
+
     /// Stream key-value pairs in the range `[low, high)`.
     ///
     /// Returns a [`KeyValueStream`] — a lazy, page-flattened stream of
@@ -292,16 +356,26 @@ impl AsyncTransaction {
         high: Key,
         opts: RangeOptions,
     ) -> Result<KeyValueStream> {
+        let low_bytes = self.prefixed(&low).0.to_vec();
+        let high_bytes = self.prefixed(&high).0.to_vec();
+        self.get_range_raw(low_bytes, high_bytes, opts).await
+    }
+
+    /// Internal: send a `GetRange` RPC with already-absolute (pre-prefixed) bounds.
+    ///
+    /// The keyspace prefix is still stripped from the returned keys.
+    async fn get_range_raw(
+        &mut self,
+        low_bytes: Vec<u8>,
+        high_bytes: Vec<u8>,
+        opts: RangeOptions,
+    ) -> Result<KeyValueStream> {
         let streaming = self
             .stub
             .get_range(GetRangeRequest {
                 transaction_id: self.id.clone(),
-                low: Some(proto::Key {
-                    packed: self.prefixed(&low).0.to_vec(),
-                }),
-                high: Some(proto::Key {
-                    packed: self.prefixed(&high).0.to_vec(),
-                }),
+                low: Some(proto::Key { packed: low_bytes }),
+                high: Some(proto::Key { packed: high_bytes }),
                 limit: opts.limit,
                 descending: opts.descending,
                 page_size: opts.page_size,

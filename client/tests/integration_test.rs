@@ -14,7 +14,8 @@ use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
 use fdb_gateway_client::{
-    AsyncFdbGatewayClient, FdbGatewayClient, Key, RangeOptions, TransactionMetrics, Value,
+    AsyncFdbGatewayClient, FdbGatewayClient, Key, PipelineResult, RangeOptions, TransactionMetrics,
+    Value,
 };
 use futures::StreamExt;
 use prometheus::Registry;
@@ -812,4 +813,280 @@ async fn sync_snapshot_get_returns_value() {
     })
     .await
     .unwrap();
+}
+
+// ── clear_range ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_clear_range_deletes_keys_in_bounds() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let k = |s: &str| Key::from_tuple((ns.as_str(), s));
+
+    // Write 5 keys
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (k("a"), Value::from("1")),
+        (k("b"), Value::from("2")),
+        (k("c"), Value::from("3")),
+        (k("d"), Value::from("4")),
+        (k("e"), Value::from("5")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    // Clear [b, d) — deletes b and c only
+    let mut tr = client.begin().await.unwrap();
+    tr.clear_range(k("b"), k("d")).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Verify: a, d, e remain; b and c gone
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr
+        .get(&[k("a"), k("b"), k("c"), k("d"), k("e")])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], Some(Value::from("1")), "a should survive");
+    assert_eq!(vals[1], None, "b should be deleted");
+    assert_eq!(vals[2], None, "c should be deleted");
+    assert_eq!(vals[3], Some(Value::from("4")), "d should survive");
+    assert_eq!(vals[4], Some(Value::from("5")), "e should survive");
+}
+
+#[tokio::test]
+async fn async_clear_range_prefix_deletes_all_prefix_keys() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let ns2 = Uuid::new_v4().to_string();
+
+    // Write keys under two different namespaces
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (Key::from_tuple((ns.as_str(), "x")), Value::from("1")),
+        (Key::from_tuple((ns.as_str(), "y")), Value::from("2")),
+        (Key::from_tuple((ns2.as_str(), "z")), Value::from("3")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    // Clear all keys under ns (not ns2)
+    let mut tr = client.begin().await.unwrap();
+    tr.clear_range_prefix(Key::from_tuple((ns.as_str(),)))
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    // ns keys deleted; ns2 key survives
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr
+        .get(&[
+            Key::from_tuple((ns.as_str(), "x")),
+            Key::from_tuple((ns.as_str(), "y")),
+            Key::from_tuple((ns2.as_str(), "z")),
+        ])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], None, "ns/x should be deleted");
+    assert_eq!(vals[1], None, "ns/y should be deleted");
+    assert_eq!(vals[2], Some(Value::from("3")), "ns2/z should survive");
+}
+
+// ── get_range_prefix ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_get_range_prefix_returns_matching_keys() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let ns2 = Uuid::new_v4().to_string();
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (Key::from_tuple((ns.as_str(), "a")), Value::from("1")),
+        (Key::from_tuple((ns.as_str(), "b")), Value::from("2")),
+        (Key::from_tuple((ns.as_str(), "c")), Value::from("3")),
+        (Key::from_tuple((ns2.as_str(), "d")), Value::from("4")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let mut stream = tr
+        .get_range_prefix(Key::from_tuple((ns.as_str(),)), RangeOptions::default())
+        .await
+        .unwrap();
+    let mut results = Vec::new();
+    while let Some(item) = stream.next().await {
+        results.push(item.unwrap());
+    }
+    tr.commit().await.unwrap();
+
+    // Only the 3 ns keys should appear; ns2/d should not
+    assert_eq!(results.len(), 3);
+    let ns2_prefix_key = Key::from_tuple((ns2.as_str(),));
+    assert!(
+        results
+            .iter()
+            .all(|(k, _)| !k.0.starts_with(ns2_prefix_key.0.as_ref())),
+        "ns2 key should not appear in prefix scan"
+    );
+}
+
+// ── sync wrappers ─────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn sync_clear_range_and_prefix() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+        let ns = Uuid::new_v4().to_string();
+        let k = |s: &str| Key::from_tuple((ns.as_str(), s));
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[
+            (k("a"), Value::from("1")),
+            (k("b"), Value::from("2")),
+            (k("c"), Value::from("3")),
+        ])
+        .unwrap();
+        tr.commit().unwrap();
+
+        // clear_range: delete [a, b) → only "a"
+        let mut tr = client.begin().unwrap();
+        tr.clear_range(k("a"), k("b")).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let vals = tr.get(&[k("a"), k("b"), k("c")]).unwrap();
+        tr.commit().unwrap();
+        assert_eq!(vals[0], None, "a should be deleted");
+        assert_eq!(vals[1], Some(Value::from("2")));
+        assert_eq!(vals[2], Some(Value::from("3")));
+
+        // clear_range_prefix: delete all remaining ns keys
+        let mut tr = client.begin().unwrap();
+        tr.clear_range_prefix(Key::from_tuple((ns.as_str(),)))
+            .unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let vals = tr.get(&[k("b"), k("c")]).unwrap();
+        tr.commit().unwrap();
+        assert_eq!(vals[0], None);
+        assert_eq!(vals[1], None);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_get_range_prefix() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+        let ns = Uuid::new_v4().to_string();
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[
+            (Key::from_tuple((ns.as_str(), "a")), Value::from("1")),
+            (Key::from_tuple((ns.as_str(), "b")), Value::from("2")),
+        ])
+        .unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let results = tr
+            .get_range_prefix(Key::from_tuple((ns.as_str(),)), RangeOptions::default())
+            .unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(results.len(), 2);
+    })
+    .await
+    .unwrap();
+}
+
+// ── pipeline clear_range ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn pipeline_clear_range() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let k = |s: &str| Key::from_tuple((ns.as_str(), s));
+
+    // Setup: write keys then clear_range_prefix in a pipeline
+    let results = client
+        .pipeline()
+        .set(&[
+            (k("a"), Value::from("1")),
+            (k("b"), Value::from("2")),
+            (k("c"), Value::from("3")),
+        ])
+        .clear_range(k("a"), k("c")) // deletes a and b
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(matches!(results[0], PipelineResult::Set));
+    assert!(matches!(results[1], PipelineResult::ClearRange));
+    assert!(matches!(results[2], PipelineResult::Commit)); // implicit
+
+    // Verify: a and b gone, c survives
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[k("a"), k("b"), k("c")]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], None);
+    assert_eq!(vals[1], None);
+    assert_eq!(vals[2], Some(Value::from("3")));
+}
+
+#[tokio::test]
+async fn pipeline_clear_range_prefix() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let k = |s: &str| Key::from_tuple((ns.as_str(), s));
+
+    let results = client
+        .pipeline()
+        .set(&[(k("x"), Value::from("1")), (k("y"), Value::from("2"))])
+        .clear_range_prefix(Key::from_tuple((ns.as_str(),)))
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(matches!(results[1], PipelineResult::ClearRange));
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[k("x"), k("y")]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], None);
+    assert_eq!(vals[1], None);
 }

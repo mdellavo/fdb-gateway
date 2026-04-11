@@ -86,6 +86,16 @@ export interface DeleteRequest {
   keys: Key[];
 }
 
+export interface ClearRangeRequest {
+  transactionId: string;
+  /** inclusive lower bound */
+  low?:
+    | Key
+    | undefined;
+  /** exclusive upper bound */
+  high?: Key | undefined;
+}
+
 export interface GetRangeRequest {
   transactionId: string;
   low?: Key | undefined;
@@ -130,6 +140,15 @@ export interface PipelineGetRangeCommand {
   snapshot: boolean;
 }
 
+export interface PipelineClearRangeCommand {
+  /** inclusive lower bound */
+  low?:
+    | Key
+    | undefined;
+  /** exclusive upper bound */
+  high?: Key | undefined;
+}
+
 /**
  * Commit is optional: if present it terminates execution at that position.
  * If absent the server commits implicitly after all commands.
@@ -143,6 +162,7 @@ export interface PipelineCommand {
   delete?: PipelineDeleteCommand | undefined;
   getRange?: PipelineGetRangeCommand | undefined;
   commit?: PipelineCommitCommand | undefined;
+  clearRange?: PipelineClearRangeCommand | undefined;
 }
 
 export interface PipelineGetResult {
@@ -155,7 +175,7 @@ export interface PipelineGetRangeResult {
 
 /**
  * One entry per command; indices align with the request list.
- * set / delete / commit slots carry no payload (Empty).
+ * set / delete / commit / clear_range slots carry no payload (Empty).
  */
 export interface PipelineCommandResult {
   get?: PipelineGetResult | undefined;
@@ -163,6 +183,7 @@ export interface PipelineCommandResult {
   delete?: Empty | undefined;
   getRange?: PipelineGetRangeResult | undefined;
   commit?: Empty | undefined;
+  clearRange?: Empty | undefined;
 }
 
 export interface ExecutePipelineRequest {
@@ -1062,6 +1083,102 @@ export const DeleteRequest: MessageFns<DeleteRequest> = {
   },
 };
 
+function createBaseClearRangeRequest(): ClearRangeRequest {
+  return { transactionId: "", low: undefined, high: undefined };
+}
+
+export const ClearRangeRequest: MessageFns<ClearRangeRequest> = {
+  encode(message: ClearRangeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.transactionId !== "") {
+      writer.uint32(10).string(message.transactionId);
+    }
+    if (message.low !== undefined) {
+      Key.encode(message.low, writer.uint32(18).fork()).join();
+    }
+    if (message.high !== undefined) {
+      Key.encode(message.high, writer.uint32(26).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): ClearRangeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseClearRangeRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.transactionId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.low = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.high = Key.decode(reader, reader.uint32());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): ClearRangeRequest {
+    return {
+      transactionId: isSet(object.transactionId)
+        ? globalThis.String(object.transactionId)
+        : isSet(object.transaction_id)
+        ? globalThis.String(object.transaction_id)
+        : "",
+      low: isSet(object.low) ? Key.fromJSON(object.low) : undefined,
+      high: isSet(object.high) ? Key.fromJSON(object.high) : undefined,
+    };
+  },
+
+  toJSON(message: ClearRangeRequest): unknown {
+    const obj: any = {};
+    if (message.transactionId !== "") {
+      obj.transactionId = message.transactionId;
+    }
+    if (message.low !== undefined) {
+      obj.low = Key.toJSON(message.low);
+    }
+    if (message.high !== undefined) {
+      obj.high = Key.toJSON(message.high);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClearRangeRequest>, I>>(base?: I): ClearRangeRequest {
+    return ClearRangeRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClearRangeRequest>, I>>(object: I): ClearRangeRequest {
+    const message = createBaseClearRangeRequest();
+    message.transactionId = object.transactionId ?? "";
+    message.low = (object.low !== undefined && object.low !== null) ? Key.fromPartial(object.low) : undefined;
+    message.high = (object.high !== undefined && object.high !== null) ? Key.fromPartial(object.high) : undefined;
+    return message;
+  },
+};
+
 function createBaseGetRangeRequest(): GetRangeRequest {
   return {
     transactionId: "",
@@ -1612,6 +1729,82 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
   },
 };
 
+function createBasePipelineClearRangeCommand(): PipelineClearRangeCommand {
+  return { low: undefined, high: undefined };
+}
+
+export const PipelineClearRangeCommand: MessageFns<PipelineClearRangeCommand> = {
+  encode(message: PipelineClearRangeCommand, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.low !== undefined) {
+      Key.encode(message.low, writer.uint32(10).fork()).join();
+    }
+    if (message.high !== undefined) {
+      Key.encode(message.high, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PipelineClearRangeCommand {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBasePipelineClearRangeCommand();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.low = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.high = Key.decode(reader, reader.uint32());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): PipelineClearRangeCommand {
+    return {
+      low: isSet(object.low) ? Key.fromJSON(object.low) : undefined,
+      high: isSet(object.high) ? Key.fromJSON(object.high) : undefined,
+    };
+  },
+
+  toJSON(message: PipelineClearRangeCommand): unknown {
+    const obj: any = {};
+    if (message.low !== undefined) {
+      obj.low = Key.toJSON(message.low);
+    }
+    if (message.high !== undefined) {
+      obj.high = Key.toJSON(message.high);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PipelineClearRangeCommand>, I>>(base?: I): PipelineClearRangeCommand {
+    return PipelineClearRangeCommand.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PipelineClearRangeCommand>, I>>(object: I): PipelineClearRangeCommand {
+    const message = createBasePipelineClearRangeCommand();
+    message.low = (object.low !== undefined && object.low !== null) ? Key.fromPartial(object.low) : undefined;
+    message.high = (object.high !== undefined && object.high !== null) ? Key.fromPartial(object.high) : undefined;
+    return message;
+  },
+};
+
 function createBasePipelineCommitCommand(): PipelineCommitCommand {
   return {};
 }
@@ -1656,7 +1849,14 @@ export const PipelineCommitCommand: MessageFns<PipelineCommitCommand> = {
 };
 
 function createBasePipelineCommand(): PipelineCommand {
-  return { get: undefined, set: undefined, delete: undefined, getRange: undefined, commit: undefined };
+  return {
+    get: undefined,
+    set: undefined,
+    delete: undefined,
+    getRange: undefined,
+    commit: undefined,
+    clearRange: undefined,
+  };
 }
 
 export const PipelineCommand: MessageFns<PipelineCommand> = {
@@ -1675,6 +1875,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
     }
     if (message.commit !== undefined) {
       PipelineCommitCommand.encode(message.commit, writer.uint32(42).fork()).join();
+    }
+    if (message.clearRange !== undefined) {
+      PipelineClearRangeCommand.encode(message.clearRange, writer.uint32(50).fork()).join();
     }
     return writer;
   },
@@ -1726,6 +1929,14 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
           message.commit = PipelineCommitCommand.decode(reader, reader.uint32());
           continue;
         }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.clearRange = PipelineClearRangeCommand.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1746,6 +1957,11 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
         ? PipelineGetRangeCommand.fromJSON(object.get_range)
         : undefined,
       commit: isSet(object.commit) ? PipelineCommitCommand.fromJSON(object.commit) : undefined,
+      clearRange: isSet(object.clearRange)
+        ? PipelineClearRangeCommand.fromJSON(object.clearRange)
+        : isSet(object.clear_range)
+        ? PipelineClearRangeCommand.fromJSON(object.clear_range)
+        : undefined,
     };
   },
 
@@ -1765,6 +1981,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
     }
     if (message.commit !== undefined) {
       obj.commit = PipelineCommitCommand.toJSON(message.commit);
+    }
+    if (message.clearRange !== undefined) {
+      obj.clearRange = PipelineClearRangeCommand.toJSON(message.clearRange);
     }
     return obj;
   },
@@ -1788,6 +2007,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
       : undefined;
     message.commit = (object.commit !== undefined && object.commit !== null)
       ? PipelineCommitCommand.fromPartial(object.commit)
+      : undefined;
+    message.clearRange = (object.clearRange !== undefined && object.clearRange !== null)
+      ? PipelineClearRangeCommand.fromPartial(object.clearRange)
       : undefined;
     return message;
   },
@@ -1914,7 +2136,14 @@ export const PipelineGetRangeResult: MessageFns<PipelineGetRangeResult> = {
 };
 
 function createBasePipelineCommandResult(): PipelineCommandResult {
-  return { get: undefined, set: undefined, delete: undefined, getRange: undefined, commit: undefined };
+  return {
+    get: undefined,
+    set: undefined,
+    delete: undefined,
+    getRange: undefined,
+    commit: undefined,
+    clearRange: undefined,
+  };
 }
 
 export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
@@ -1933,6 +2162,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
     }
     if (message.commit !== undefined) {
       Empty.encode(message.commit, writer.uint32(42).fork()).join();
+    }
+    if (message.clearRange !== undefined) {
+      Empty.encode(message.clearRange, writer.uint32(50).fork()).join();
     }
     return writer;
   },
@@ -1984,6 +2216,14 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
           message.commit = Empty.decode(reader, reader.uint32());
           continue;
         }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.clearRange = Empty.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2004,6 +2244,11 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
         ? PipelineGetRangeResult.fromJSON(object.get_range)
         : undefined,
       commit: isSet(object.commit) ? Empty.fromJSON(object.commit) : undefined,
+      clearRange: isSet(object.clearRange)
+        ? Empty.fromJSON(object.clearRange)
+        : isSet(object.clear_range)
+        ? Empty.fromJSON(object.clear_range)
+        : undefined,
     };
   },
 
@@ -2023,6 +2268,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
     }
     if (message.commit !== undefined) {
       obj.commit = Empty.toJSON(message.commit);
+    }
+    if (message.clearRange !== undefined) {
+      obj.clearRange = Empty.toJSON(message.clearRange);
     }
     return obj;
   },
@@ -2044,6 +2292,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
       : undefined;
     message.commit = (object.commit !== undefined && object.commit !== null)
       ? Empty.fromPartial(object.commit)
+      : undefined;
+    message.clearRange = (object.clearRange !== undefined && object.clearRange !== null)
+      ? Empty.fromPartial(object.clearRange)
       : undefined;
     return message;
   },
@@ -2240,6 +2491,15 @@ export const FdbGatewayService = {
     responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
     responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
   },
+  clearRange: {
+    path: "/fdb_gateway.v1.FdbGateway/ClearRange" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: ClearRangeRequest): Buffer => Buffer.from(ClearRangeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): ClearRangeRequest => ClearRangeRequest.decode(value),
+    responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
+    responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
+  },
   /** Server-streaming: sends pages until range is exhausted or limit reached. */
   getRange: {
     path: "/fdb_gateway.v1.FdbGateway/GetRange" as const,
@@ -2272,6 +2532,7 @@ export interface FdbGatewayServer extends UntypedServiceImplementation {
   get: handleUnaryCall<GetRequest, GetResponse>;
   set: handleUnaryCall<SetRequest, Empty>;
   delete: handleUnaryCall<DeleteRequest, Empty>;
+  clearRange: handleUnaryCall<ClearRangeRequest, Empty>;
   /** Server-streaming: sends pages until range is exhausted or limit reached. */
   getRange: handleServerStreamingCall<GetRangeRequest, GetRangePage>;
   /** Execute multiple commands in one transaction with a single round-trip. */
@@ -2362,6 +2623,21 @@ export interface FdbGatewayClient extends Client {
   ): ClientUnaryCall;
   delete(
     request: DeleteRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  clearRange(
+    request: ClearRangeRequest,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  clearRange(
+    request: ClearRangeRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  clearRange(
+    request: ClearRangeRequest,
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: Empty) => void,

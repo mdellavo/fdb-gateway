@@ -5,13 +5,14 @@ import {
   Key as ProtoKey,
   KeyValue,
   PipelineCommand,
+  PipelineClearRangeCommand,
   PipelineCommitCommand,
   PipelineDeleteCommand,
   PipelineGetCommand,
   PipelineGetRangeCommand,
   PipelineSetCommand,
 } from "./generated/fdb_gateway";
-import { Key, Value } from "./types";
+import { Key, Value, strinc } from "./types";
 
 // ── Result types ─────────────────────────────────────────────────────────────
 
@@ -38,6 +39,11 @@ export interface PipelineDeleteResult {
   readonly kind: "delete";
 }
 
+/** Result of a `clearRange` command (no payload). */
+export interface PipelineClearRangeResult {
+  readonly kind: "clearRange";
+}
+
 /** Result of a `commit` command (explicit or implicit). */
 export interface PipelineCommitResult {
   readonly kind: "commit";
@@ -49,6 +55,7 @@ export type PipelineResult =
   | PipelineGetRangeResult
   | PipelineSetResult
   | PipelineDeleteResult
+  | PipelineClearRangeResult
   | PipelineCommitResult;
 
 // ── Builder ───────────────────────────────────────────────────────────────────
@@ -149,6 +156,43 @@ export class PipelineBuilder {
   }
 
   /**
+   * Add a `clearRange` command: atomically delete all keys in `[low, high)`.
+   *
+   * @param low  - Inclusive lower bound.
+   * @param high - Exclusive upper bound.
+   */
+  clearRange(low: Key, high: Key): this {
+    this.commands.push(
+      PipelineCommand.create({
+        clearRange: PipelineClearRangeCommand.create({
+          low: ProtoKey.create({ packed: low.packed }),
+          high: ProtoKey.create({ packed: high.packed }),
+        }),
+      }),
+    );
+    return this;
+  }
+
+  /**
+   * Add a `clearRange` command covering all keys with the given tuple prefix.
+   *
+   * Equivalent to `clearRange(prefix, strinc(prefix))`.
+   */
+  clearRangePrefix(prefix: Key): this {
+    const lowBytes = prefix.packed;
+    const highBytes = strinc(lowBytes);
+    this.commands.push(
+      PipelineCommand.create({
+        clearRange: PipelineClearRangeCommand.create({
+          low: ProtoKey.create({ packed: lowBytes }),
+          high: ProtoKey.create({ packed: highBytes }),
+        }),
+      }),
+    );
+    return this;
+  }
+
+  /**
    * Explicitly commit at this position in the pipeline.
    *
    * Optional — the server commits implicitly after all commands if omitted.
@@ -195,6 +239,7 @@ export class PipelineBuilder {
             }
             if (r.set !== undefined) return { kind: "set" as const };
             if (r.delete !== undefined) return { kind: "delete" as const };
+            if (r.clearRange !== undefined) return { kind: "clearRange" as const };
             if (r.commit !== undefined) return { kind: "commit" as const };
             throw new Error("Unknown pipeline result type");
           });

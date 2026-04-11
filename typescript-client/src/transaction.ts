@@ -1,6 +1,7 @@
 import type { ClientReadableStream } from "@grpc/grpc-js";
 import type { FdbGatewayClient as ProtoClient, GetRangePage } from "./generated/fdb_gateway";
 import {
+  ClearRangeRequest,
   CommitRequest,
   DeleteRequest,
   GetRangeRequest,
@@ -10,7 +11,7 @@ import {
   RollbackRequest,
   SetRequest,
 } from "./generated/fdb_gateway";
-import { Key, Value } from "./types";
+import { Key, Value, strinc } from "./types";
 import type { TransactionMetrics } from "./types";
 
 /**
@@ -194,6 +195,62 @@ export class Transaction {
   }
 
   /**
+   * Atomically delete all keys in the range `[low, high)`.
+   *
+   * A single FDB `clear_range` call — more efficient than fetching keys and
+   * deleting them individually.
+   *
+   * @param low  - Inclusive lower bound.
+   * @param high - Exclusive upper bound.
+   * @throws If the transaction has already been committed or rolled back.
+   */
+  clearRange(low: Key, high: Key): Promise<void> {
+    const err = this.check();
+    if (err) return Promise.reject(err);
+    return new Promise((resolve, reject) => {
+      this.stub.clearRange(
+        ClearRangeRequest.create({
+          transactionId: this.id,
+          low: ProtoKey.create({ packed: this.prefixed(low).packed }),
+          high: ProtoKey.create({ packed: this.prefixed(high).packed }),
+        }),
+        (err) => {
+          if (err) return reject(err);
+          resolve();
+        },
+      );
+    });
+  }
+
+  /**
+   * Atomically delete all keys sharing `prefix` as a tuple prefix.
+   *
+   * Equivalent to `clearRange(prefix, strinc(prefix))` — covers every key
+   * whose packed bytes start with `prefix.packed`.
+   *
+   * @throws If the transaction has already been committed or rolled back.
+   */
+  clearRangePrefix(prefix: Key): Promise<void> {
+    const err = this.check();
+    if (err) return Promise.reject(err);
+    const lowBytes = this.prefixed(prefix).packed;
+    const highBytes = strinc(lowBytes);
+    return new Promise((resolve, reject) => {
+      this.stub.clearRange(
+        ClearRangeRequest.create({
+          transactionId: this.id,
+          low: ProtoKey.create({ packed: lowBytes }),
+          high: ProtoKey.create({ packed: highBytes }),
+        }),
+        (err) => {
+          if (err) return reject(err);
+          resolve();
+        },
+      );
+    });
+  }
+
+  /**
    * Stream key-value pairs in the range `[low, high)`.
    *
    * Returns an `AsyncIterable` that yields `[Key, Value]` pairs in order. The
@@ -270,6 +327,101 @@ export class Transaction {
         };
 
         stream.on("data", (page: GetRangePage) => {
+          addRangeResults(page.results.length);
+          for (const kv of page.results) {
+            buffer.push([
+              stripKey(new Key(kv.key?.packed ?? Buffer.alloc(0))),
+              new Value(kv.value),
+            ]);
+          }
+          wake();
+        });
+        stream.on("end", () => {
+          done = true;
+          wake();
+        });
+        stream.on("error", (err: Error) => {
+          error = err;
+          wake();
+        });
+
+        return {
+          async next(): Promise<IteratorResult<[Key, Value]>> {
+            for (;;) {
+              if (buffer.length > 0) {
+                return { value: buffer.shift()!, done: false };
+              }
+              if (error) throw error;
+              if (done) return { value: undefined as never, done: true };
+              await new Promise<void>((r) => {
+                notify = r;
+              });
+            }
+          },
+        };
+      },
+    };
+  }
+
+  /**
+   * Stream all key-value pairs whose packed bytes share `prefix` as a prefix.
+   *
+   * Equivalent to `getRange(prefix, strinc(prefix), opts)` — covers every key
+   * whose tuple-encoded bytes begin with `prefix.packed`.
+   *
+   * @param prefix - The tuple prefix to scan under.
+   * @param opts.limit      - Maximum pairs to return (`0` = no limit).
+   * @param opts.descending - Iterate from high toward low when `true`.
+   * @param opts.pageSize   - Server-side page size hint.
+   * @param opts.snapshot   - Skip read-conflict tracking when `true`.
+   * @throws If the transaction has already been committed or rolled back.
+   */
+  getRangePrefix(
+    prefix: Key,
+    opts: { limit?: number; descending?: boolean; pageSize?: number; snapshot?: boolean } = {},
+  ): AsyncIterable<[Key, Value]> {
+    const checkErr = this.check();
+    if (checkErr) {
+      const e = checkErr;
+      return { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(e) }) };
+    }
+    const stub = this.stub;
+    const id = this.id;
+    const pfx = this.prefix;
+    const fullKey = (k: Key): Key => (pfx ? new Key(Buffer.concat([pfx, k.packed])) : k);
+    const stripKey = (k: Key): Key => (pfx ? new Key(k.packed.subarray(pfx.length)) : k);
+    const addRangeResults = (n: number): void => {
+      this.rangeResults += n;
+    };
+
+    const lowBytes = fullKey(prefix).packed;
+    const highBytes = strinc(lowBytes);
+
+    return {
+      [Symbol.asyncIterator](): AsyncIterator<[Key, Value]> {
+        const stream = stub.getRange(
+          GetRangeRequest.create({
+            transactionId: id,
+            low: ProtoKey.create({ packed: lowBytes }),
+            high: ProtoKey.create({ packed: highBytes }),
+            limit: opts.limit ?? 0,
+            descending: opts.descending ?? false,
+            pageSize: opts.pageSize ?? 0,
+            snapshot: opts.snapshot ?? false,
+          }),
+        );
+
+        const buffer: Array<[Key, Value]> = [];
+        let done = false;
+        let error: Error | null = null;
+        let notify: (() => void) | null = null;
+
+        const wake = (): void => {
+          notify?.();
+          notify = null;
+        };
+
+        stream.on("data", (page) => {
           addRangeResults(page.results.length);
           for (const kv of page.results) {
             buffer.push([

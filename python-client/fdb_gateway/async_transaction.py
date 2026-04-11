@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
-from .types import Key, TransactionMetrics, Value
+from .types import Key, TransactionMetrics, Value, _strinc
 
 
 class AsyncTransaction:
@@ -117,6 +117,30 @@ class AsyncTransaction:
         )
         self._keys_deleted += len(keys)
 
+    async def clear_range(self, low: Key, high: Key) -> None:
+        """Atomically delete all keys in ``[low, high)``."""
+        self._check()
+        await self._stub.ClearRange(
+            pb2.ClearRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=self._full_key(low).pack()),
+                high=pb2.Key(packed=self._full_key(high).pack()),
+            )
+        )
+
+    async def clear_range_prefix(self, prefix: Key) -> None:
+        """Atomically delete all keys that share the tuple prefix *prefix*."""
+        self._check()
+        low_bytes = self._full_key(prefix).pack()
+        high_bytes = _strinc(low_bytes)
+        await self._stub.ClearRange(
+            pb2.ClearRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=low_bytes),
+                high=pb2.Key(packed=high_bytes),
+            )
+        )
+
     async def get_range(
         self,
         low: Key,
@@ -136,6 +160,35 @@ class AsyncTransaction:
                 transaction_id=self._id,
                 low=pb2.Key(packed=self._full_key(low).pack()),
                 high=pb2.Key(packed=self._full_key(high).pack()),
+                limit=limit,
+                descending=descending,
+                page_size=page_size,
+                snapshot=snapshot,
+            )
+        )
+        async for page in stream:
+            for kv in page.results:
+                self._range_results += 1
+                yield self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value)
+
+    async def get_range_prefix(
+        self,
+        prefix: Key,
+        limit: int = 0,
+        descending: bool = False,
+        page_size: int = 1000,
+        *,
+        snapshot: bool = False,
+    ) -> AsyncIterator[tuple[Key, Value]]:
+        """Async generator yielding all keys that share the tuple prefix *prefix*."""
+        self._check()
+        low_bytes = self._full_key(prefix).pack()
+        high_bytes = _strinc(low_bytes)
+        stream = self._stub.GetRange(
+            pb2.GetRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=low_bytes),
+                high=pb2.Key(packed=high_bytes),
                 limit=limit,
                 descending=descending,
                 page_size=page_size,

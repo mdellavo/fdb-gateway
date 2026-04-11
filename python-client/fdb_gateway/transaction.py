@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
-from .types import Key, TransactionMetrics, Value
+from .types import Key, TransactionMetrics, Value, _strinc
 
 
 class Transaction:
@@ -145,6 +145,40 @@ class Transaction:
         )
         self._keys_deleted += len(keys)
 
+    def clear_range(self, low: Key, high: Key) -> None:
+        """Atomically delete all keys in the range ``[low, high)``.
+
+        More efficient than fetching and deleting individual keys — the server
+        issues a single FDB ``clear_range`` call.  ``low`` is inclusive;
+        ``high`` is exclusive.
+        """
+        self._check()
+        self._stub.ClearRange(
+            pb2.ClearRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=self._full_key(low).pack()),
+                high=pb2.Key(packed=self._full_key(high).pack()),
+            )
+        )
+
+    def clear_range_prefix(self, prefix: Key) -> None:
+        """Atomically delete all keys that share the tuple prefix *prefix*.
+
+        Equivalent to ``clear_range(prefix, strinc(prefix))`` where
+        ``strinc`` computes the first key lexicographically beyond all keys
+        with *prefix* as a byte prefix.
+        """
+        self._check()
+        low_bytes = self._full_key(prefix).pack()
+        high_bytes = _strinc(low_bytes)
+        self._stub.ClearRange(
+            pb2.ClearRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=low_bytes),
+                high=pb2.Key(packed=high_bytes),
+            )
+        )
+
     def get_range(
         self,
         low: Key,
@@ -179,6 +213,48 @@ class Transaction:
                 transaction_id=self._id,
                 low=pb2.Key(packed=self._full_key(low).pack()),
                 high=pb2.Key(packed=self._full_key(high).pack()),
+                limit=limit,
+                descending=descending,
+                page_size=page_size,
+                snapshot=snapshot,
+            )
+        )
+        for page in stream:
+            for kv in page.results:
+                self._range_results += 1
+                yield self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value)
+
+    def get_range_prefix(
+        self,
+        prefix: Key,
+        limit: int = 0,
+        descending: bool = False,
+        page_size: int = 1000,
+        *,
+        snapshot: bool = False,
+    ) -> Iterator[tuple[Key, Value]]:
+        """Iterate over all keys that share the tuple prefix *prefix*.
+
+        Equivalent to ``get_range(prefix, strinc(prefix), ...)`` — yields
+        every key whose packed bytes begin with ``prefix.pack()``.  Prefix
+        stripping and keyspace-prefix scoping are applied the same way as
+        :meth:`get_range`.
+
+        Args:
+            prefix:     The tuple prefix to scan under.
+            limit:      Maximum total results (0 = no limit).
+            descending: If ``True``, iterate from high to low.
+            page_size:  Server-side page size hint.
+            snapshot:   When ``True``, skip read-conflict tracking.
+        """
+        self._check()
+        low_bytes = self._full_key(prefix).pack()
+        high_bytes = _strinc(low_bytes)
+        stream = self._stub.GetRange(
+            pb2.GetRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=low_bytes),
+                high=pb2.Key(packed=high_bytes),
                 limit=limit,
                 descending=descending,
                 page_size=page_size,

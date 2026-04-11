@@ -153,6 +153,27 @@ export class Value {
 export { type TupleItem };
 
 /**
+ * Return the first key lexicographically greater than all keys sharing `key`
+ * as a byte prefix — equivalent to FDB's `strinc`.
+ *
+ * Increments the last non-`0xFF` byte and truncates any trailing `0xFF` bytes.
+ * Throws if every byte is `0xFF` (impossible for valid FDB tuple-packed keys).
+ *
+ * @internal Used by `getRangePrefix` and `clearRangePrefix`.
+ */
+export function strinc(key: Buffer): Buffer {
+  let i = key.length - 1;
+  while (i >= 0 && key[i] === 0xff) {
+    i--;
+  }
+  if (i < 0) throw new Error("key must contain at least one byte that is not 0xFF");
+  const result = Buffer.alloc(i + 1);
+  key.copy(result, 0, 0, i + 1);
+  result[i]++;
+  return result;
+}
+
+/**
  * Per-transaction counters returned by {@link Transaction.commit}.
  *
  * All counts reflect activity within a single transaction attempt (the last

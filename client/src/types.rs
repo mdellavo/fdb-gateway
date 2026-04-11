@@ -194,6 +194,26 @@ pub struct TransactionMetrics {
     pub conflict_retries: u64,
 }
 
+/// Return the first key that is lexicographically greater than all keys with
+/// `key` as a byte prefix — equivalent to FDB's `strinc`.
+///
+/// Increments the last non-`0xFF` byte and truncates any trailing `0xFF`
+/// bytes.  Returns `None` if every byte is `0xFF` (cannot happen for valid
+/// FDB tuple-packed keys).
+pub(crate) fn strinc(key: &[u8]) -> Option<Vec<u8>> {
+    let mut v = key.to_vec();
+    let mut i = v.len();
+    while i > 0 && v[i - 1] == 0xFF {
+        i -= 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    v[i - 1] += 1;
+    v.truncate(i);
+    Some(v)
+}
+
 /// Options that control how [`AsyncTransaction::get_range`] / [`Transaction::get_range`] behaves.
 ///
 /// All fields default to `0` / `false`, which means: no limit, ascending

@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .proto import fdb_gateway_pb2 as pb2
-from .types import Key, Value
+from .types import Key, Value, _strinc
 
 
 @dataclass
@@ -75,7 +75,7 @@ def _decode_results(proto_results: list) -> list[PipelineResult]:
                 )
             )
         else:
-            # set, delete, commit — no payload
+            # set, delete, clear_range, commit — no payload
             out.append(None)
     return out
 
@@ -146,6 +146,32 @@ class Pipeline:
                     limit=limit,
                     descending=descending,
                     snapshot=snapshot,
+                )
+            )
+        )
+        return self
+
+    def clear_range(self, low: Key, high: Key) -> Pipeline:
+        """Atomically delete all keys in ``[low, high)``."""
+        self._commands.append(
+            pb2.PipelineCommand(
+                clear_range=pb2.PipelineClearRangeCommand(
+                    low=pb2.Key(packed=low.pack()),
+                    high=pb2.Key(packed=high.pack()),
+                )
+            )
+        )
+        return self
+
+    def clear_range_prefix(self, prefix: Key) -> Pipeline:
+        """Atomically delete all keys sharing the tuple prefix *prefix*."""
+        low_bytes = prefix.pack()
+        high_bytes = _strinc(low_bytes)
+        self._commands.append(
+            pb2.PipelineCommand(
+                clear_range=pb2.PipelineClearRangeCommand(
+                    low=pb2.Key(packed=low_bytes),
+                    high=pb2.Key(packed=high_bytes),
                 )
             )
         )
@@ -237,6 +263,32 @@ class AsyncPipeline:
                     limit=limit,
                     descending=descending,
                     snapshot=snapshot,
+                )
+            )
+        )
+        return self
+
+    def clear_range(self, low: Key, high: Key) -> AsyncPipeline:
+        """Atomically delete all keys in ``[low, high)``."""
+        self._commands.append(
+            pb2.PipelineCommand(
+                clear_range=pb2.PipelineClearRangeCommand(
+                    low=pb2.Key(packed=low.pack()),
+                    high=pb2.Key(packed=high.pack()),
+                )
+            )
+        )
+        return self
+
+    def clear_range_prefix(self, prefix: Key) -> AsyncPipeline:
+        """Atomically delete all keys sharing the tuple prefix *prefix*."""
+        low_bytes = prefix.pack()
+        high_bytes = _strinc(low_bytes)
+        self._commands.append(
+            pb2.PipelineCommand(
+                clear_range=pb2.PipelineClearRangeCommand(
+                    low=pb2.Key(packed=low_bytes),
+                    high=pb2.Key(packed=high_bytes),
                 )
             )
         )

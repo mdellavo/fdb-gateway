@@ -4,10 +4,10 @@ use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
     self, pipeline_command_result::Result as ProtoResult, ExecutePipelineRequest, KeyValue,
-    PipelineCommand, PipelineCommitCommand, PipelineDeleteCommand, PipelineGetCommand,
-    PipelineGetRangeCommand, PipelineSetCommand,
+    PipelineClearRangeCommand, PipelineCommand, PipelineCommitCommand, PipelineDeleteCommand,
+    PipelineGetCommand, PipelineGetRangeCommand, PipelineSetCommand,
 };
-use crate::types::{Key, RangeOptions, Value};
+use crate::types::{strinc, Key, RangeOptions, Value};
 
 /// The result of a single pipeline command, in the same order as the request.
 #[derive(Debug)]
@@ -20,6 +20,8 @@ pub enum PipelineResult {
     Delete,
     /// Result of a `get_range` command: all matching key-value pairs.
     GetRange(Vec<(Key, Value)>),
+    /// Result of a `clear_range` command (no payload).
+    ClearRange,
     /// The transaction was committed (explicit or implicit).
     Commit,
 }
@@ -144,6 +146,44 @@ impl PipelineBuilder {
         self
     }
 
+    /// Add a `clear_range` command: atomically delete all keys in `[low, high)`.
+    pub fn clear_range(mut self, low: Key, high: Key) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::ClearRange(
+                PipelineClearRangeCommand {
+                    low: Some(proto::Key {
+                        packed: low.0.to_vec(),
+                    }),
+                    high: Some(proto::Key {
+                        packed: high.0.to_vec(),
+                    }),
+                },
+            )),
+        });
+        self
+    }
+
+    /// Add a `clear_range` command covering all keys with the given prefix.
+    ///
+    /// Equivalent to `clear_range(prefix, strinc(prefix))`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if every byte of the prefix is `0xFF`.
+    pub fn clear_range_prefix(mut self, prefix: Key) -> Self {
+        let low_bytes = prefix.0.to_vec();
+        let high_bytes = strinc(&low_bytes).expect("prefix must not be all 0xFF bytes");
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::ClearRange(
+                PipelineClearRangeCommand {
+                    low: Some(proto::Key { packed: low_bytes }),
+                    high: Some(proto::Key { packed: high_bytes }),
+                },
+            )),
+        });
+        self
+    }
+
     /// Explicitly place a commit at this position in the pipeline.
     ///
     /// This is optional — if omitted the server commits implicitly after the
@@ -190,6 +230,7 @@ impl PipelineBuilder {
                         })
                         .collect(),
                 )),
+                Some(ProtoResult::ClearRange(_)) => Ok(PipelineResult::ClearRange),
                 Some(ProtoResult::Commit(_)) => Ok(PipelineResult::Commit),
                 None => Err(crate::error::Error::Status(tonic::Status::internal(
                     "pipeline result has no content",

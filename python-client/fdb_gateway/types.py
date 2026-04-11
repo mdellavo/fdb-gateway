@@ -32,6 +32,23 @@ class TransactionMetrics:
     conflict_retries: int = 0
 
 
+def _strinc(key: bytes) -> bytes:
+    """Return the first key that is lexicographically after all keys with *key* as a prefix.
+
+    Equivalent to FDB's ``strinc``: increment the last non-``\\xff`` byte and
+    truncate any trailing ``\\xff`` bytes.  Raises ``ValueError`` if all bytes
+    are ``\\xff`` (which cannot happen for valid FDB tuple-packed keys).
+    """
+    buf = bytearray(key)
+    i = len(buf) - 1
+    while i >= 0 and buf[i] == 0xFF:
+        i -= 1
+    if i < 0:
+        raise ValueError("key must contain at least one byte that is not 0xFF")
+    buf[i] += 1
+    return bytes(buf[: i + 1])
+
+
 class Key(list):
     """
     A list of FDB-tuple-encodable objects (bytes, str, int, float, bool, UUID, None).

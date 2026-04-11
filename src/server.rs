@@ -16,10 +16,10 @@ use crate::metrics::Metrics;
 use crate::proto::{
     fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
     pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
-    BeginTransactionResponse, CommitRequest, DeleteRequest, ExecutePipelineRequest,
-    ExecutePipelineResponse, GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key,
-    KeyResult, KeyValue, PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult,
-    PipelineGetResult, RollbackRequest, SetRequest,
+    BeginTransactionResponse, ClearRangeRequest, CommitRequest, DeleteRequest,
+    ExecutePipelineRequest, ExecutePipelineResponse, GetRangePage, GetRangeRequest, GetRequest,
+    GetResponse, Key, KeyResult, KeyValue, PingRequest, PingResponse, PipelineCommandResult,
+    PipelineGetRangeResult, PipelineGetResult, RollbackRequest, SetRequest,
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
@@ -375,6 +375,55 @@ impl FdbGateway for GatewayServer {
         result
     }
 
+    async fn clear_range(
+        &self,
+        request: Request<ClearRangeRequest>,
+    ) -> Result<Response<()>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.clear_range",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "ClearRange",
+            "db.system" = "foundationdb",
+            "db.operation" = "clear_range",
+            transaction_id = %req.transaction_id,
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
+
+            let guard = entry.lock().await;
+            let trx = guard
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+
+            let low = req
+                .low
+                .as_ref()
+                .ok_or_else(|| Status::invalid_argument("missing low key"))?
+                .packed
+                .as_slice();
+            let high = req
+                .high
+                .as_ref()
+                .ok_or_else(|| Status::invalid_argument("missing high key"))?
+                .packed
+                .as_slice();
+
+            trx.clear_range(low, high);
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics
+            .record_rpc("clear_range", start, result.is_ok());
+        result
+    }
+
     // ---- Server-streaming get_range ----
 
     type GetRangeStream = GetRangeResponseStream;
@@ -708,6 +757,25 @@ impl FdbGateway for GatewayServer {
                             result: Some(PipelineRes::GetRange(PipelineGetRangeResult {
                                 results: all_kvs,
                             })),
+                        });
+                    }
+                    Some(PipelineCmd::ClearRange(c)) => {
+                        let t = trx.as_ref().unwrap();
+                        let low = c
+                            .low
+                            .as_ref()
+                            .ok_or_else(|| Status::invalid_argument("missing low key"))?
+                            .packed
+                            .as_slice();
+                        let high = c
+                            .high
+                            .as_ref()
+                            .ok_or_else(|| Status::invalid_argument("missing high key"))?
+                            .packed
+                            .as_slice();
+                        t.clear_range(low, high);
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::ClearRange(())),
                         });
                     }
                     Some(PipelineCmd::Commit(_)) => {

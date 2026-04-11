@@ -78,6 +78,51 @@ impl Transaction {
         )
     }
 
+    /// Atomically delete all keys in the range `[low, high)`.
+    ///
+    /// See [`AsyncTransaction::clear_range`](crate::AsyncTransaction::clear_range).
+    pub fn clear_range(&mut self, low: Key, high: Key) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .clear_range(low, high),
+        )
+    }
+
+    /// Atomically delete all keys with the given prefix.
+    ///
+    /// See [`AsyncTransaction::clear_range_prefix`](crate::AsyncTransaction::clear_range_prefix).
+    pub fn clear_range_prefix(&mut self, prefix: Key) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .clear_range_prefix(prefix),
+        )
+    }
+
+    /// Fetch all key-value pairs whose keys begin with `prefix`, collected eagerly.
+    ///
+    /// See [`AsyncTransaction::get_range_prefix`](crate::AsyncTransaction::get_range_prefix).
+    pub fn get_range_prefix(
+        &mut self,
+        prefix: Key,
+        opts: RangeOptions,
+    ) -> Result<Vec<(Key, Value)>> {
+        use futures::StreamExt;
+        let inner = self.inner.as_mut().expect("transaction already consumed");
+        self.rt.block_on(async {
+            let stream = inner.get_range_prefix(prefix, opts).await?;
+            futures::pin_mut!(stream);
+            let mut out = Vec::new();
+            while let Some(item) = stream.next().await {
+                out.push(item?);
+            }
+            Ok(out)
+        })
+    }
+
     /// Fetch all key-value pairs in the range `[low, high)`, collected eagerly.
     ///
     /// Unlike the async variant (which returns a lazy stream), this method

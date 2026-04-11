@@ -3,6 +3,7 @@ export type { ConnectOptions } from "./client";
 export { Transaction } from "./transaction";
 export { PipelineBuilder } from "./pipeline";
 export type {
+  PipelineClearRangeResult,
   PipelineCommitResult,
   PipelineDeleteResult,
   PipelineGetRangeResult,

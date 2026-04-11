@@ -624,6 +624,15 @@ async fn cmd_pipeline(
                     );
                 }
             },
+            PipelineResult::ClearRange => match global.output {
+                OutputFormat::Text => println!("[{idx}] clear-range: ok"),
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "clear-range", "ok": true})
+                    )
+                }
+            },
             PipelineResult::Commit => match global.output {
                 OutputFormat::Text => println!("[{idx}] commit: ok"),
                 OutputFormat::Json => {

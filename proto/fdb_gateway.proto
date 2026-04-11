@@ -49,6 +49,12 @@ message DeleteRequest {
   repeated Key keys           = 2;
 }
 
+message ClearRangeRequest {
+  string transaction_id = 1;
+  Key    low            = 2; // inclusive lower bound
+  Key    high           = 3; // exclusive upper bound
+}
+
 message GetRangeRequest {
   string transaction_id = 1;
   Key    low            = 2;
@@ -79,17 +85,22 @@ message PipelineGetRangeCommand {
   bool  descending = 4;
   bool  snapshot   = 5; // skip read-conflict tracking for this range
 }
+message PipelineClearRangeCommand {
+  Key low  = 1; // inclusive lower bound
+  Key high = 2; // exclusive upper bound
+}
 // Commit is optional: if present it terminates execution at that position.
 // If absent the server commits implicitly after all commands.
 message PipelineCommitCommand {}
 
 message PipelineCommand {
   oneof command {
-    PipelineGetCommand      get       = 1;
-    PipelineSetCommand      set       = 2;
-    PipelineDeleteCommand   delete    = 3;
-    PipelineGetRangeCommand get_range = 4;
-    PipelineCommitCommand   commit    = 5;
+    PipelineGetCommand        get         = 1;
+    PipelineSetCommand        set         = 2;
+    PipelineDeleteCommand     delete      = 3;
+    PipelineGetRangeCommand   get_range   = 4;
+    PipelineCommitCommand     commit      = 5;
+    PipelineClearRangeCommand clear_range = 6;
   }
 }
 
@@ -97,14 +108,15 @@ message PipelineGetResult      { repeated KeyResult results = 1; }
 message PipelineGetRangeResult { repeated KeyValue  results = 1; }
 
 // One entry per command; indices align with the request list.
-// set / delete / commit slots carry no payload (Empty).
+// set / delete / commit / clear_range slots carry no payload (Empty).
 message PipelineCommandResult {
   oneof result {
-    PipelineGetResult      get       = 1;
-    google.protobuf.Empty  set       = 2;
-    google.protobuf.Empty  delete    = 3;
-    PipelineGetRangeResult get_range = 4;
-    google.protobuf.Empty  commit    = 5;
+    PipelineGetResult      get         = 1;
+    google.protobuf.Empty  set         = 2;
+    google.protobuf.Empty  delete      = 3;
+    PipelineGetRangeResult get_range   = 4;
+    google.protobuf.Empty  commit      = 5;
+    google.protobuf.Empty  clear_range = 6;
   }
 }
 
@@ -118,9 +130,10 @@ service FdbGateway {
   rpc Commit           (CommitRequest)           returns (google.protobuf.Empty);
   rpc Rollback         (RollbackRequest)         returns (google.protobuf.Empty);
 
-  rpc Get      (GetRequest)      returns (GetResponse);
-  rpc Set      (SetRequest)      returns (google.protobuf.Empty);
-  rpc Delete   (DeleteRequest)   returns (google.protobuf.Empty);
+  rpc Get        (GetRequest)        returns (GetResponse);
+  rpc Set        (SetRequest)        returns (google.protobuf.Empty);
+  rpc Delete     (DeleteRequest)     returns (google.protobuf.Empty);
+  rpc ClearRange (ClearRangeRequest) returns (google.protobuf.Empty);
 
   // Server-streaming: sends pages until range is exhausted or limit reached.
   rpc GetRange (GetRangeRequest) returns (stream GetRangePage);
