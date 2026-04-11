@@ -93,15 +93,23 @@ class AsyncFdbGatewayClient:
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             if args and isinstance(args[0], AsyncTransaction):
                 return await func(*args, **kwargs)
+            retries = 0
             while True:
-                async with await self.start_transaction() as tr:
-                    try:
-                        return await func(tr, *args, **kwargs)
-                    except grpc.RpcError as e:
-                        if e.code() == grpc.StatusCode.ABORTED:
-                            await tr.rollback()
-                            continue
-                        raise
+                tr = await self.start_transaction()
+                tr._conflict_retries = retries
+                try:
+                    result = await func(tr, *args, **kwargs)
+                    await tr.commit()
+                    return result
+                except grpc.RpcError as e:
+                    await tr.rollback()
+                    if e.code() == grpc.StatusCode.ABORTED:
+                        retries += 1
+                        continue
+                    raise
+                except Exception:
+                    await tr.rollback()
+                    raise
 
         return wrapper
 

@@ -155,6 +155,45 @@ macro_rules! impl_from {
 impl_from!(Key);
 impl_from!(Value);
 
+/// Per-transaction counters returned by [`AsyncTransaction::commit`] and
+/// [`Transaction::commit`].
+///
+/// All counts reflect activity within a single transaction attempt (the last
+/// successful one when using [`AsyncFdbGatewayClient::transactional`]).
+///
+/// [`AsyncFdbGatewayClient::transactional`]: crate::AsyncFdbGatewayClient::transactional
+///
+/// # Example
+///
+/// ```no_run
+/// # async fn example() -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
+///
+/// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+/// let mut tr = client.begin().await?;
+/// tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
+/// let metrics = tr.commit().await?;
+/// assert!(metrics.commit_latency_ms > 0.0);
+/// assert_eq!(metrics.keys_written, 1);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct TransactionMetrics {
+    /// Total keys passed to [`get`](crate::AsyncTransaction::get) calls.
+    pub keys_read: u64,
+    /// Total entries passed to [`set`](crate::AsyncTransaction::set) calls.
+    pub keys_written: u64,
+    /// Total keys passed to [`delete`](crate::AsyncTransaction::delete) calls.
+    pub keys_deleted: u64,
+    /// Total key-value pairs yielded by [`get_range`](crate::AsyncTransaction::get_range).
+    pub range_results: u64,
+    /// Duration of the `Commit` RPC in milliseconds.
+    pub commit_latency_ms: f64,
+    /// Retries before this attempt succeeded (0 unless via `transactional()`).
+    pub conflict_retries: u64,
+}
+
 /// Options that control how [`AsyncTransaction::get_range`] / [`Transaction::get_range`] behaves.
 ///
 /// All fields default to `0` / `false`, which means: no limit, ascending

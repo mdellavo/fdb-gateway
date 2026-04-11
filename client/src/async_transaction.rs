@@ -1,4 +1,7 @@
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 use bytes::Bytes;
 use futures::{Stream, TryStreamExt};
@@ -9,7 +12,7 @@ use crate::proto::{
     self, CommitRequest, DeleteRequest, GetRangeRequest, GetRequest, KeyValue, RollbackRequest,
     SetRequest,
 };
-use crate::types::{Key, RangeOptions, Value};
+use crate::types::{Key, RangeOptions, TransactionMetrics, Value};
 
 /// Lazy stream of `(Key, Value)` pairs returned by [`AsyncTransaction::get_range`].
 ///
@@ -50,6 +53,42 @@ pub type KeyValueStream = Pin<Box<dyn Stream<Item = Result<(Key, Value)>> + Send
 /// prefix prepended; results from `get_range` have the prefix stripped so
 /// application code works entirely with prefix-relative keys.
 ///
+/// # Per-transaction metrics
+///
+/// [`commit`](AsyncTransaction::commit) returns a [`TransactionMetrics`] value
+/// with per-transaction read/write counts and commit latency:
+///
+/// ```no_run
+/// # async fn example() -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
+///
+/// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+/// let mut tr = client.begin().await?;
+/// tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
+/// let metrics = tr.commit().await?;
+/// println!("written={} latency={:.1}ms", metrics.keys_written, metrics.commit_latency_ms);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// When using [`transactional`](crate::AsyncFdbGatewayClient::transactional),
+/// capture the metrics returned by `commit()` inside the closure to get
+/// `conflict_retries` as well:
+///
+/// ```no_run
+/// # async fn example() -> fdb_gateway_client::Result<()> {
+/// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value, TransactionMetrics};
+///
+/// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+/// let metrics = client.transactional(|mut tr| async move {
+///     tr.set(&[(Key::from("k"), Value::from("v"))]).await?;
+///     tr.commit().await
+/// }).await?;
+/// println!("retries={}", metrics.conflict_retries);
+/// # Ok(())
+/// # }
+/// ```
+///
 /// # Examples
 ///
 /// ```no_run
@@ -78,6 +117,12 @@ pub struct AsyncTransaction {
     pub(crate) id: String,
     pub(crate) finished: bool,
     prefix: Option<Bytes>,
+    // Per-transaction counters
+    keys_read: u64,
+    keys_written: u64,
+    keys_deleted: u64,
+    range_results: Arc<AtomicU64>, // shared with get_range() streams ('static bound)
+    pub(crate) conflict_retries: u64,
 }
 
 impl AsyncTransaction {
@@ -87,6 +132,11 @@ impl AsyncTransaction {
             id,
             finished: false,
             prefix: None,
+            keys_read: 0,
+            keys_written: 0,
+            keys_deleted: 0,
+            range_results: Arc::new(AtomicU64::new(0)),
+            conflict_retries: 0,
         }
     }
 
@@ -96,6 +146,11 @@ impl AsyncTransaction {
             id,
             finished: false,
             prefix: Some(prefix),
+            keys_read: 0,
+            keys_written: 0,
+            keys_deleted: 0,
+            range_results: Arc::new(AtomicU64::new(0)),
+            conflict_retries: 0,
         }
     }
 
@@ -134,6 +189,8 @@ impl AsyncTransaction {
             .await?
             .into_inner();
 
+        self.keys_read += keys.len() as u64;
+
         Ok(resp
             .results
             .into_iter()
@@ -157,6 +214,7 @@ impl AsyncTransaction {
                     .collect(),
             })
             .await?;
+        self.keys_written += entries.len() as u64;
         Ok(())
     }
 
@@ -173,6 +231,7 @@ impl AsyncTransaction {
                     .collect(),
             })
             .await?;
+        self.keys_deleted += keys.len() as u64;
         Ok(())
     }
 
@@ -182,6 +241,10 @@ impl AsyncTransaction {
     /// `(Key, Value)` pairs. The server sends results in pages whose size is
     /// controlled by [`RangeOptions::page_size`]; this stream yields individual
     /// pairs regardless of page boundaries.
+    ///
+    /// Range results are counted in [`TransactionMetrics::range_results`] as
+    /// items are consumed from the stream, so the stream must be fully driven
+    /// before `commit()` to get an accurate count.
     ///
     /// # Example
     ///
@@ -231,11 +294,14 @@ impl AsyncTransaction {
             .into_inner();
 
         let prefix = self.prefix.clone();
+        let range_counter = Arc::clone(&self.range_results);
         let flat: KeyValueStream = Box::pin(
             streaming
                 .map_err(crate::error::Error::Status)
                 .map_ok(move |page| {
                     let prefix = prefix.clone();
+                    let n = page.results.len() as u64;
+                    range_counter.fetch_add(n, Ordering::Relaxed);
                     futures::stream::iter(page.results.into_iter().map(move |kv| {
                         let raw = Key(Bytes::from(kv.key.map(|k| k.packed).unwrap_or_default()));
                         let key = match &prefix {
@@ -253,14 +319,27 @@ impl AsyncTransaction {
     }
 
     /// Commit the transaction. Consumes `self` to prevent further use.
-    pub async fn commit(mut self) -> Result<()> {
+    ///
+    /// Returns [`TransactionMetrics`] with per-transaction read/write counts
+    /// and commit latency. `conflict_retries` is non-zero only when this
+    /// transaction was obtained via
+    /// [`transactional`](crate::AsyncFdbGatewayClient::transactional).
+    pub async fn commit(mut self) -> Result<TransactionMetrics> {
         self.finished = true;
+        let start = Instant::now();
         self.stub
             .commit(CommitRequest {
                 transaction_id: self.id.clone(),
             })
             .await?;
-        Ok(())
+        Ok(TransactionMetrics {
+            keys_read: self.keys_read,
+            keys_written: self.keys_written,
+            keys_deleted: self.keys_deleted,
+            range_results: self.range_results.load(Ordering::Relaxed),
+            commit_latency_ms: start.elapsed().as_secs_f64() * 1000.0,
+            conflict_retries: self.conflict_retries,
+        })
     }
 
     /// Roll back the transaction. Consumes `self` to prevent further use.

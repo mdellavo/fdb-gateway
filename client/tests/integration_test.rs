@@ -13,7 +13,9 @@ use std::sync::Arc;
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
-use fdb_gateway_client::{AsyncFdbGatewayClient, FdbGatewayClient, Key, RangeOptions, Value};
+use fdb_gateway_client::{
+    AsyncFdbGatewayClient, FdbGatewayClient, Key, RangeOptions, TransactionMetrics, Value,
+};
 use futures::StreamExt;
 use prometheus::Registry;
 use tokio::net::TcpListener;
@@ -559,6 +561,146 @@ async fn sync_prefix_set_get() {
         let results = tr.get(&[user_key]).unwrap();
         tr.commit().unwrap();
         assert_eq!(results[0], Some(val));
+    })
+    .await
+    .unwrap();
+}
+
+// ── Per-transaction metrics tests ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_metrics_basic() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let k1 = Key::from_tuple((ns.as_str(), "k1"));
+    let k2 = Key::from_tuple((ns.as_str(), "k2"));
+
+    // Write two keys, read one back.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (k1.clone(), Value::from("v1")),
+        (k2.clone(), Value::from("v2")),
+    ])
+    .await
+    .unwrap();
+    tr.get(&[k1.clone()]).await.unwrap();
+    let metrics: TransactionMetrics = tr.commit().await.unwrap();
+
+    assert_eq!(metrics.keys_written, 2);
+    assert_eq!(metrics.keys_read, 1);
+    assert_eq!(metrics.keys_deleted, 0);
+    assert_eq!(metrics.range_results, 0);
+    assert!(metrics.commit_latency_ms > 0.0);
+    assert_eq!(metrics.conflict_retries, 0);
+}
+
+#[tokio::test]
+async fn async_metrics_delete() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let k1 = Key::from_tuple((ns.as_str(), "k1"));
+    let k2 = Key::from_tuple((ns.as_str(), "k2"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (k1.clone(), Value::from("v1")),
+        (k2.clone(), Value::from("v2")),
+    ])
+    .await
+    .unwrap();
+    tr.delete(&[k1.clone(), k2.clone()]).await.unwrap();
+    let metrics = tr.commit().await.unwrap();
+
+    assert_eq!(metrics.keys_written, 2);
+    assert_eq!(metrics.keys_deleted, 2);
+}
+
+#[tokio::test]
+async fn async_metrics_get_range() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let low = Key::from_tuple((ns.as_str(), "a"));
+    let high = Key::from_tuple((ns.as_str(), "z"));
+
+    // Write 3 keys then range-scan them.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (Key::from_tuple((ns.as_str(), "a")), Value::from("1")),
+        (Key::from_tuple((ns.as_str(), "b")), Value::from("2")),
+        (Key::from_tuple((ns.as_str(), "c")), Value::from("3")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let mut stream = tr
+        .get_range(low, high, RangeOptions::default())
+        .await
+        .unwrap();
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+    }
+    let metrics = tr.commit().await.unwrap();
+
+    assert_eq!(metrics.range_results, 3);
+}
+
+#[tokio::test]
+async fn async_metrics_conflict_retries() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "ctr"));
+
+    // A clean transactional that never conflicts should report 0 retries.
+    let metrics = client
+        .transactional(|mut tr| {
+            let key = key.clone();
+            async move {
+                tr.set(&[(key, Value::from("1"))]).await?;
+                tr.commit().await
+            }
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(metrics.conflict_retries, 0);
+    assert_eq!(metrics.keys_written, 1);
+}
+
+#[tokio::test]
+async fn sync_metrics_basic() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let ns = Uuid::new_v4().to_string();
+        let key = Key::from_tuple((ns.as_str(), "k"));
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[(key.clone(), Value::from("v"))]).unwrap();
+        tr.get(&[key.clone()]).unwrap();
+        let metrics: TransactionMetrics = tr.commit().unwrap();
+
+        assert_eq!(metrics.keys_written, 1);
+        assert_eq!(metrics.keys_read, 1);
+        assert!(metrics.commit_latency_ms > 0.0);
     })
     .await
     .unwrap();

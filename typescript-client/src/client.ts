@@ -206,14 +206,17 @@ export class FdbGatewayClient {
    * ```
    */
   async transactional<T>(fn: (tr: Transaction) => Promise<T>): Promise<T> {
+    let retries = 0;
     for (;;) {
       const tr = await this.begin();
+      tr.conflictRetries = retries;
       try {
         return await fn(tr);
       } catch (err: unknown) {
         const grpcErr = err as grpc.ServiceError;
         if (grpcErr?.code === grpc.status.ABORTED) {
           await tr.rollback().catch(() => {}); // best-effort rollback
+          retries++;
           continue;
         }
         throw err;

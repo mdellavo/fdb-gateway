@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
-from .types import Key, Value
+from .types import Key, TransactionMetrics, Value
 
 
 class Transaction:
@@ -63,6 +64,11 @@ class Transaction:
             self._prefix = prefix
         else:
             self._prefix = Key([prefix])
+        self._keys_read = 0
+        self._keys_written = 0
+        self._keys_deleted = 0
+        self._range_results = 0
+        self._conflict_retries = 0
 
     def _full_key(self, k: Key) -> Key:
         return Key([*self._prefix, *k]) if self._prefix is not None else k
@@ -93,6 +99,7 @@ class Transaction:
                 keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
             )
         )
+        self._keys_read += len(keys)
         return [
             (
                 self._strip_prefix(Key.unpack(r.key.packed)),
@@ -113,6 +120,7 @@ class Transaction:
                 ],
             )
         )
+        self._keys_written += len(entries)
 
     def delete(self, keys: list[Key]) -> None:
         """Delete multiple keys (within this transaction)."""
@@ -123,6 +131,7 @@ class Transaction:
                 keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
             )
         )
+        self._keys_deleted += len(keys)
 
     def get_range(
         self,
@@ -162,18 +171,36 @@ class Transaction:
             )
         )
         for page in stream:
-            yield from (
-                (self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value))
-                for kv in page.results
-            )
+            for kv in page.results:
+                self._range_results += 1
+                yield self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value)
 
     # ---- Lifecycle ----
 
-    def commit(self) -> None:
-        """Commit the transaction. Raises RuntimeError if already done."""
+    def commit(self) -> TransactionMetrics:
+        """Commit the transaction.
+
+        Returns :class:`~fdb_gateway.types.TransactionMetrics` with per-transaction
+        read/write counts and commit latency. ``conflict_retries`` is non-zero
+        only when this transaction was obtained via
+        :meth:`FdbGatewayClient.transactional`.
+
+        Raises :class:`RuntimeError` if the transaction was already committed or
+        rolled back.
+        """
         self._check()
         self._done = True
+        start = time.monotonic()
         self._stub.Commit(pb2.CommitRequest(transaction_id=self._id))
+        latency_ms = (time.monotonic() - start) * 1000.0
+        return TransactionMetrics(
+            keys_read=self._keys_read,
+            keys_written=self._keys_written,
+            keys_deleted=self._keys_deleted,
+            range_results=self._range_results,
+            commit_latency_ms=latency_ms,
+            conflict_retries=self._conflict_retries,
+        )
 
     def rollback(self) -> None:
         """Abort the transaction. Safe to call even if already committed/rolled back."""

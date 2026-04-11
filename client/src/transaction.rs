@@ -4,7 +4,7 @@ use tokio::runtime::Runtime;
 
 use crate::async_transaction::AsyncTransaction;
 use crate::error::Result;
-use crate::types::{Key, RangeOptions, Value};
+use crate::types::{Key, RangeOptions, TransactionMetrics, Value};
 
 /// A synchronous handle to a server-side FDB transaction.
 ///
@@ -29,7 +29,7 @@ use crate::types::{Key, RangeOptions, Value};
 /// tr.commit().unwrap();
 /// ```
 pub struct Transaction {
-    pub(crate) inner: AsyncTransaction,
+    pub(crate) inner: Option<AsyncTransaction>,
     pub(crate) rt: Arc<Runtime>,
 }
 
@@ -38,17 +38,32 @@ impl Transaction {
     ///
     /// Returns a `Vec` aligned with `keys`: `None` means the key was not found.
     pub fn get(&mut self, keys: &[Key]) -> Result<Vec<Option<Value>>> {
-        self.rt.block_on(self.inner.get(keys))
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .get(keys),
+        )
     }
 
     /// Write multiple key-value pairs atomically within this transaction.
     pub fn set(&mut self, entries: &[(Key, Value)]) -> Result<()> {
-        self.rt.block_on(self.inner.set(entries))
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .set(entries),
+        )
     }
 
     /// Delete multiple keys within this transaction.
     pub fn delete(&mut self, keys: &[Key]) -> Result<()> {
-        self.rt.block_on(self.inner.delete(keys))
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .delete(keys),
+        )
     }
 
     /// Fetch all key-value pairs in the range `[low, high)`, collected eagerly.
@@ -79,8 +94,9 @@ impl Transaction {
         opts: RangeOptions,
     ) -> Result<Vec<(Key, Value)>> {
         use futures::StreamExt;
+        let inner = self.inner.as_mut().expect("transaction already consumed");
         self.rt.block_on(async {
-            let stream = self.inner.get_range(low, high, opts).await?;
+            let stream = inner.get_range(low, high, opts).await?;
             futures::pin_mut!(stream);
             let mut out = Vec::new();
             while let Some(item) = stream.next().await {
@@ -91,27 +107,19 @@ impl Transaction {
     }
 
     /// Commit the transaction. Consumes `self` to prevent further use.
-    pub fn commit(self) -> Result<()> {
+    ///
+    /// Returns [`TransactionMetrics`] with per-transaction read/write counts
+    /// and commit latency.
+    pub fn commit(mut self) -> Result<TransactionMetrics> {
         let rt = Arc::clone(&self.rt);
-        // Extract inner without running Drop (inner.finished is set inside commit).
-        let inner = unsafe_take_inner(self);
+        let inner = self.inner.take().expect("transaction already consumed");
         rt.block_on(inner.commit())
     }
 
     /// Roll back the transaction. Consumes `self` to prevent further use.
-    pub fn rollback(self) -> Result<()> {
+    pub fn rollback(mut self) -> Result<()> {
         let rt = Arc::clone(&self.rt);
-        let inner = unsafe_take_inner(self);
+        let inner = self.inner.take().expect("transaction already consumed");
         rt.block_on(inner.rollback())
     }
-}
-
-/// Extract `AsyncTransaction` from a `Transaction` without triggering the
-/// `Drop` warning on `AsyncTransaction`. We set `finished = true` before
-/// moving so the drop check is satisfied.
-fn unsafe_take_inner(mut t: Transaction) -> AsyncTransaction {
-    t.inner.finished = true;
-    // Re-create a fresh AsyncTransaction with the same stub/id but
-    // finished = false so commit/rollback actually send the RPC.
-    AsyncTransaction::new(t.inner.stub.clone(), t.inner.id.clone())
 }

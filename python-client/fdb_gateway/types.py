@@ -1,6 +1,35 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import fdb.tuple as _fdb_tuple
+
+
+@dataclass
+class TransactionMetrics:
+    """
+    Per-transaction counters returned by :meth:`Transaction.commit` and
+    :meth:`AsyncTransaction.commit`.
+
+    All counts reflect activity within a single transaction attempt (the last
+    successful one when using :meth:`FdbGatewayClient.transactional`).
+
+    Attributes:
+        keys_read:          Total keys passed to :meth:`get` calls.
+        keys_written:       Total entries passed to :meth:`set` calls.
+        keys_deleted:       Total keys passed to :meth:`delete` calls.
+        range_results:      Total key-value pairs yielded by :meth:`get_range`.
+        commit_latency_ms:  Duration of the ``Commit`` RPC in milliseconds.
+        conflict_retries:   Number of retries before this attempt succeeded
+                            (0 unless via :meth:`~FdbGatewayClient.transactional`).
+    """
+
+    keys_read: int = 0
+    keys_written: int = 0
+    keys_deleted: int = 0
+    range_results: int = 0
+    commit_latency_ms: float = 0.0
+    conflict_retries: int = 0
 
 
 class Key(list):

@@ -189,11 +189,14 @@ impl AsyncFdbGatewayClient {
         F: Fn(AsyncTransaction) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
+        let mut retries: u64 = 0;
         loop {
-            let tr = self.begin().await?;
+            let mut tr = self.begin().await?;
+            tr.conflict_retries = retries;
             match f(tr).await {
                 Ok(val) => return Ok(val),
                 Err(Error::Status(ref s)) if s.code() == tonic::Code::Aborted => {
+                    retries += 1;
                     // FDB conflict — retry with a new transaction.
                 }
                 Err(e) => return Err(e),

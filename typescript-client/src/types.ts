@@ -151,3 +151,24 @@ export class Value {
 }
 
 export { type TupleItem };
+
+/**
+ * Per-transaction counters returned by {@link Transaction.commit}.
+ *
+ * All counts reflect activity within a single transaction attempt (the last
+ * successful one when using {@link FdbGatewayClient.transactional}).
+ */
+export interface TransactionMetrics {
+  /** Total keys passed to {@link Transaction.get} calls. */
+  keysRead: number;
+  /** Total entries passed to {@link Transaction.set} calls. */
+  keysWritten: number;
+  /** Total keys passed to {@link Transaction.delete} calls. */
+  keysDeleted: number;
+  /** Total key-value pairs yielded by {@link Transaction.getRange}. */
+  rangeResults: number;
+  /** Duration of the `Commit` RPC in milliseconds. */
+  commitLatencyMs: number;
+  /** Retries before this attempt succeeded (0 unless via `transactional()`). */
+  conflictRetries: number;
+}

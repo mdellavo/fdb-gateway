@@ -108,15 +108,23 @@ class FdbGatewayClient:
             if args and isinstance(args[0], Transaction):
                 # Already inside a transaction — pass through
                 return func(*args, **kwargs)
+            retries = 0
             while True:
-                with self.start_transaction() as tr:
-                    try:
-                        return func(tr, *args, **kwargs)
-                    except grpc.RpcError as e:
-                        if e.code() == grpc.StatusCode.ABORTED:
-                            tr.rollback()
-                            continue  # retry
-                        raise
+                tr = self.start_transaction()
+                tr._conflict_retries = retries
+                try:
+                    result = func(tr, *args, **kwargs)
+                    tr.commit()
+                    return result
+                except grpc.RpcError as e:
+                    tr.rollback()
+                    if e.code() == grpc.StatusCode.ABORTED:
+                        retries += 1
+                        continue
+                    raise
+                except Exception:
+                    tr.rollback()
+                    raise
 
         return wrapper
 

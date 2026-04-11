@@ -11,6 +11,7 @@ import {
   SetRequest,
 } from "./generated/fdb_gateway";
 import { Key, Value } from "./types";
+import type { TransactionMetrics } from "./types";
 
 /**
  * A handle to a server-side FDB transaction.
@@ -30,6 +31,12 @@ import { Key, Value } from "./types";
  * prepended, and the prefix is stripped from every key returned — so
  * application code works with prefix-relative keys throughout.
  *
+ * ## Per-transaction metrics
+ *
+ * {@link commit} returns a {@link TransactionMetrics} object with read/write
+ * counts and commit latency. When using {@link FdbGatewayClient.transactional},
+ * the `conflictRetries` field reflects the number of retries before success.
+ *
  * @example
  * ```ts
  * // Plain read-write transaction
@@ -37,7 +44,8 @@ import { Key, Value } from "./types";
  * const [existing] = await tr.get([Key.pack("counter")]);
  * const n = existing ? existing.bytes.readUInt32BE() : 0;
  * await tr.set([[Key.pack("counter"), new Value(Buffer.from([n + 1]))]]);
- * await tr.commit();
+ * const metrics = await tr.commit();
+ * console.log(`written=${metrics.keysWritten} latency=${metrics.commitLatencyMs.toFixed(1)}ms`);
  * ```
  *
  * @example
@@ -55,6 +63,14 @@ import { Key, Value } from "./types";
  */
 export class Transaction {
   private finished = false;
+
+  // Per-transaction counters
+  private keysRead = 0;
+  private keysWritten = 0;
+  private keysDeleted = 0;
+  private rangeResults = 0;
+  /** @internal injected by transactional() before passing to the user closure */
+  conflictRetries = 0;
 
   /**
    * The server-assigned transaction ID (UUID).
@@ -103,6 +119,7 @@ export class Transaction {
   get(keys: Key[]): Promise<Array<Value | null>> {
     const err = this.check();
     if (err) return Promise.reject(err);
+    this.keysRead += keys.length;
     return new Promise((resolve, reject) => {
       this.stub.get(
         GetRequest.create({
@@ -129,6 +146,7 @@ export class Transaction {
   set(entries: Array<[Key, Value]>): Promise<void> {
     const err = this.check();
     if (err) return Promise.reject(err);
+    this.keysWritten += entries.length;
     return new Promise((resolve, reject) => {
       this.stub.set(
         SetRequest.create({
@@ -159,6 +177,7 @@ export class Transaction {
   delete(keys: Key[]): Promise<void> {
     const err = this.check();
     if (err) return Promise.reject(err);
+    this.keysDeleted += keys.length;
     return new Promise((resolve, reject) => {
       this.stub.delete(
         DeleteRequest.create({
@@ -179,6 +198,10 @@ export class Transaction {
    * Returns an `AsyncIterable` that yields `[Key, Value]` pairs in order. The
    * server sends results in pages; pages are flattened transparently so callers
    * see a continuous stream.
+   *
+   * Range results are counted in {@link TransactionMetrics.rangeResults} as
+   * items are consumed, so the iterable must be fully driven before `commit()`
+   * to get an accurate count.
    *
    * @param low - Inclusive lower bound.
    * @param high - Exclusive upper bound. Use `Key.pack(prefix + "\x00")` to
@@ -215,6 +238,11 @@ export class Transaction {
     const pfx = this.prefix;
     const fullKey = (k: Key): Key => (pfx ? new Key(Buffer.concat([pfx, k.packed])) : k);
     const stripKey = (k: Key): Key => (pfx ? new Key(k.packed.subarray(pfx.length)) : k);
+    // Arrow function captures `this` (Transaction) lexically so the stream
+    // data handler can update rangeResults without aliasing `this`.
+    const addRangeResults = (n: number): void => {
+      this.rangeResults += n;
+    };
 
     return {
       [Symbol.asyncIterator](): AsyncIterator<[Key, Value]> {
@@ -240,6 +268,7 @@ export class Transaction {
         };
 
         stream.on("data", (page: GetRangePage) => {
+          addRangeResults(page.results.length);
           for (const kv of page.results) {
             buffer.push([
               stripKey(new Key(kv.key?.packed ?? Buffer.alloc(0))),
@@ -280,19 +309,31 @@ export class Transaction {
   /**
    * Commit the transaction, making all writes permanent.
    *
+   * Returns {@link TransactionMetrics} with per-transaction read/write counts
+   * and commit latency. `conflictRetries` is non-zero only when this
+   * transaction was obtained via {@link FdbGatewayClient.transactional}.
+   *
    * After `commit()` resolves the transaction is finished; calling any method
    * on it will reject. If FDB detects a conflict with a concurrent transaction
    * the returned promise rejects with a gRPC `ABORTED` error — use
    * {@link FdbGatewayClient.transactional} to retry automatically.
    */
-  commit(): Promise<void> {
+  commit(): Promise<TransactionMetrics> {
     const err = this.check();
     if (err) return Promise.reject(err);
     this.finished = true;
+    const sentAt = Date.now();
+    const snap = {
+      keysRead: this.keysRead,
+      keysWritten: this.keysWritten,
+      keysDeleted: this.keysDeleted,
+      rangeResults: this.rangeResults,
+      conflictRetries: this.conflictRetries,
+    };
     return new Promise((resolve, reject) => {
       this.stub.commit(CommitRequest.create({ transactionId: this.id }), (err) => {
         if (err) return reject(err);
-        resolve();
+        resolve({ ...snap, commitLatencyMs: Date.now() - sentAt });
       });
     });
   }

@@ -80,7 +80,7 @@ impl FdbGatewayClient {
     pub fn begin(&self) -> Result<Transaction> {
         let tr = self.rt.block_on(self.inner.begin())?;
         Ok(Transaction {
-            inner: tr,
+            inner: Some(tr),
             rt: Arc::clone(&self.rt),
         })
     }
@@ -91,7 +91,7 @@ impl FdbGatewayClient {
     pub fn begin_with_prefix(&self, prefix: crate::Key) -> Result<Transaction> {
         let tr = self.rt.block_on(self.inner.begin_with_prefix(prefix))?;
         Ok(Transaction {
-            inner: tr,
+            inner: Some(tr),
             rt: Arc::clone(&self.rt),
         })
     }
@@ -130,11 +130,14 @@ impl FdbGatewayClient {
     where
         F: Fn(Transaction) -> Result<T>,
     {
+        let mut retries: u64 = 0;
         loop {
-            let tr = self.begin()?;
+            let mut tr = self.begin()?;
+            tr.inner.as_mut().unwrap().conflict_retries = retries;
             match f(tr) {
                 Ok(val) => return Ok(val),
                 Err(Error::Status(ref s)) if s.code() == tonic::Code::Aborted => {
+                    retries += 1;
                     // FDB conflict — retry with a new transaction.
                 }
                 Err(e) => return Err(e),
