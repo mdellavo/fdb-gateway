@@ -82,7 +82,12 @@ class Transaction:
 
     # ---- Data operations ----
 
-    def get(self, keys: list[Key]) -> list[tuple[Key, Value | None]]:
+    def get(
+        self,
+        keys: list[Key],
+        *,
+        snapshot: bool = False,
+    ) -> list[tuple[Key, Value | None]]:
         """
         Fetch multiple keys in one round-trip.
 
@@ -91,12 +96,19 @@ class Transaction:
 
         When a keyspace prefix is set, keys are sent to the server with the
         prefix prepended, and returned keys have the prefix stripped.
+
+        Args:
+            keys:     Keys to look up.
+            snapshot: When ``True``, the read is not tracked in the
+                      transaction's read conflict range — concurrent writes
+                      to these keys will not cause an ``ABORTED`` conflict.
         """
         self._check()
         resp = self._stub.Get(
             pb2.GetRequest(
                 transaction_id=self._id,
                 keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
+                snapshot=snapshot,
             )
         )
         self._keys_read += len(keys)
@@ -140,6 +152,8 @@ class Transaction:
         limit: int = 0,
         descending: bool = False,
         page_size: int = 1000,
+        *,
+        snapshot: bool = False,
     ) -> Iterator[tuple[Key, Value]]:
         """
         Iterate over a key range [low, high) in the FDB tuple-key space.
@@ -168,6 +182,7 @@ class Transaction:
                 limit=limit,
                 descending=descending,
                 page_size=page_size,
+                snapshot=snapshot,
             )
         )
         for page in stream:

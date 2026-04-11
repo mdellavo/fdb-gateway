@@ -220,4 +220,8 @@ pub struct RangeOptions {
     /// `0` uses the server default (1 000). Tuning this affects memory usage
     /// and the number of round-trips, but not the total results returned.
     pub page_size: i32,
+    /// When `true`, the range read is not added to the transaction's read
+    /// conflict range — concurrent writers to these keys will not cause this
+    /// transaction to be aborted. Useful for read-heavy workloads.
+    pub snapshot: bool,
 }

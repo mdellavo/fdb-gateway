@@ -93,11 +93,14 @@ class Pipeline:
         self._stub = stub
         self._commands: list[pb2.PipelineCommand] = []
 
-    def get(self, keys: list[Key]) -> Pipeline:
+    def get(self, keys: list[Key], *, snapshot: bool = False) -> Pipeline:
         """Fetch multiple keys."""
         self._commands.append(
             pb2.PipelineCommand(
-                get=pb2.PipelineGetCommand(keys=[pb2.Key(packed=k.pack()) for k in keys])
+                get=pb2.PipelineGetCommand(
+                    keys=[pb2.Key(packed=k.pack()) for k in keys],
+                    snapshot=snapshot,
+                )
             )
         )
         return self
@@ -131,6 +134,8 @@ class Pipeline:
         high: Key,
         limit: int = 0,
         descending: bool = False,
+        *,
+        snapshot: bool = False,
     ) -> Pipeline:
         """Collect all key-value pairs in ``[low, high)``."""
         self._commands.append(
@@ -140,6 +145,7 @@ class Pipeline:
                     high=pb2.Key(packed=high.pack()),
                     limit=limit,
                     descending=descending,
+                    snapshot=snapshot,
                 )
             )
         )
@@ -178,11 +184,14 @@ class AsyncPipeline:
         self._stub = stub
         self._commands: list[pb2.PipelineCommand] = []
 
-    def get(self, keys: list[Key]) -> AsyncPipeline:
+    def get(self, keys: list[Key], *, snapshot: bool = False) -> AsyncPipeline:
         """Fetch multiple keys."""
         self._commands.append(
             pb2.PipelineCommand(
-                get=pb2.PipelineGetCommand(keys=[pb2.Key(packed=k.pack()) for k in keys])
+                get=pb2.PipelineGetCommand(
+                    keys=[pb2.Key(packed=k.pack()) for k in keys],
+                    snapshot=snapshot,
+                )
             )
         )
         return self
@@ -216,6 +225,8 @@ class AsyncPipeline:
         high: Key,
         limit: int = 0,
         descending: bool = False,
+        *,
+        snapshot: bool = False,
     ) -> AsyncPipeline:
         """Collect all key-value pairs in ``[low, high)``."""
         self._commands.append(
@@ -225,6 +236,7 @@ class AsyncPipeline:
                     high=pb2.Key(packed=high.pack()),
                     limit=limit,
                     descending=descending,
+                    snapshot=snapshot,
                 )
             )
         )

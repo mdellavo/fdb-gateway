@@ -116,7 +116,7 @@ export class Transaction {
    * if (name !== null) console.log(name.toString());
    * ```
    */
-  get(keys: Key[]): Promise<Array<Value | null>> {
+  get(keys: Key[], opts?: { snapshot?: boolean }): Promise<Array<Value | null>> {
     const err = this.check();
     if (err) return Promise.reject(err);
     this.keysRead += keys.length;
@@ -125,6 +125,7 @@ export class Transaction {
         GetRequest.create({
           transactionId: this.id,
           keys: keys.map((k) => ProtoKey.create({ packed: this.prefixed(k).packed })),
+          snapshot: opts?.snapshot ?? false,
         }),
         (err, response) => {
           if (err) return reject(err);
@@ -226,7 +227,7 @@ export class Transaction {
   getRange(
     low: Key,
     high: Key,
-    opts: { limit?: number; descending?: boolean; pageSize?: number } = {},
+    opts: { limit?: number; descending?: boolean; pageSize?: number; snapshot?: boolean } = {},
   ): AsyncIterable<[Key, Value]> {
     const checkErr = this.check();
     if (checkErr) {
@@ -254,6 +255,7 @@ export class Transaction {
             limit: opts.limit ?? 0,
             descending: opts.descending ?? false,
             pageSize: opts.pageSize ?? 0,
+            snapshot: opts.snapshot ?? false,
           }),
         );
 

@@ -175,6 +175,21 @@ impl AsyncTransaction {
     ///
     /// Returns a `Vec` aligned with `keys`: `None` means the key was not found.
     pub async fn get(&mut self, keys: &[Key]) -> Result<Vec<Option<Value>>> {
+        self.get_inner(keys, false).await
+    }
+
+    /// Snapshot read: fetch keys without adding them to the read conflict set.
+    ///
+    /// Identical to [`get`](Self::get) but the server does not track these keys
+    /// in the transaction's read conflict range — concurrent writes to these
+    /// keys will not cause an `ABORTED` conflict. Useful for read-heavy
+    /// workloads where you want to observe current state without risking
+    /// conflicts.
+    pub async fn get_snapshot(&mut self, keys: &[Key]) -> Result<Vec<Option<Value>>> {
+        self.get_inner(keys, true).await
+    }
+
+    async fn get_inner(&mut self, keys: &[Key], snapshot: bool) -> Result<Vec<Option<Value>>> {
         let resp = self
             .stub
             .get(GetRequest {
@@ -185,6 +200,7 @@ impl AsyncTransaction {
                         packed: self.prefixed(k).0.to_vec(),
                     })
                     .collect(),
+                snapshot,
             })
             .await?
             .into_inner();
@@ -289,6 +305,7 @@ impl AsyncTransaction {
                 limit: opts.limit,
                 descending: opts.descending,
                 page_size: opts.page_size,
+                snapshot: opts.snapshot,
             })
             .await?
             .into_inner();

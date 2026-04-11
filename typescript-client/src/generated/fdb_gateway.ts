@@ -68,6 +68,8 @@ export interface PingResponse {
 export interface GetRequest {
   transactionId: string;
   keys: Key[];
+  /** skip read-conflict tracking for these keys */
+  snapshot: boolean;
 }
 
 export interface GetResponse {
@@ -95,6 +97,8 @@ export interface GetRangeRequest {
   descending: boolean;
   /** results per stream page, 0 = server default (1000) */
   pageSize: number;
+  /** skip read-conflict tracking for this range */
+  snapshot: boolean;
 }
 
 export interface GetRangePage {
@@ -103,6 +107,7 @@ export interface GetRangePage {
 
 export interface PipelineGetCommand {
   keys: Key[];
+  snapshot: boolean;
 }
 
 export interface PipelineSetCommand {
@@ -121,6 +126,8 @@ export interface PipelineGetRangeCommand {
   /** max total results; 0 = no limit */
   limit: number;
   descending: boolean;
+  /** skip read-conflict tracking for this range */
+  snapshot: boolean;
 }
 
 /**
@@ -740,7 +747,7 @@ export const PingResponse: MessageFns<PingResponse> = {
 };
 
 function createBaseGetRequest(): GetRequest {
-  return { transactionId: "", keys: [] };
+  return { transactionId: "", keys: [], snapshot: false };
 }
 
 export const GetRequest: MessageFns<GetRequest> = {
@@ -750,6 +757,9 @@ export const GetRequest: MessageFns<GetRequest> = {
     }
     for (const v of message.keys) {
       Key.encode(v!, writer.uint32(18).fork()).join();
+    }
+    if (message.snapshot !== false) {
+      writer.uint32(24).bool(message.snapshot);
     }
     return writer;
   },
@@ -777,6 +787,14 @@ export const GetRequest: MessageFns<GetRequest> = {
           message.keys.push(Key.decode(reader, reader.uint32()));
           continue;
         }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.snapshot = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -794,6 +812,7 @@ export const GetRequest: MessageFns<GetRequest> = {
         ? globalThis.String(object.transaction_id)
         : "",
       keys: globalThis.Array.isArray(object?.keys) ? object.keys.map((e: any) => Key.fromJSON(e)) : [],
+      snapshot: isSet(object.snapshot) ? globalThis.Boolean(object.snapshot) : false,
     };
   },
 
@@ -805,6 +824,9 @@ export const GetRequest: MessageFns<GetRequest> = {
     if (message.keys?.length) {
       obj.keys = message.keys.map((e) => Key.toJSON(e));
     }
+    if (message.snapshot !== false) {
+      obj.snapshot = message.snapshot;
+    }
     return obj;
   },
 
@@ -815,6 +837,7 @@ export const GetRequest: MessageFns<GetRequest> = {
     const message = createBaseGetRequest();
     message.transactionId = object.transactionId ?? "";
     message.keys = object.keys?.map((e) => Key.fromPartial(e)) || [];
+    message.snapshot = object.snapshot ?? false;
     return message;
   },
 };
@@ -1040,7 +1063,15 @@ export const DeleteRequest: MessageFns<DeleteRequest> = {
 };
 
 function createBaseGetRangeRequest(): GetRangeRequest {
-  return { transactionId: "", low: undefined, high: undefined, limit: 0, descending: false, pageSize: 0 };
+  return {
+    transactionId: "",
+    low: undefined,
+    high: undefined,
+    limit: 0,
+    descending: false,
+    pageSize: 0,
+    snapshot: false,
+  };
 }
 
 export const GetRangeRequest: MessageFns<GetRangeRequest> = {
@@ -1062,6 +1093,9 @@ export const GetRangeRequest: MessageFns<GetRangeRequest> = {
     }
     if (message.pageSize !== 0) {
       writer.uint32(48).int32(message.pageSize);
+    }
+    if (message.snapshot !== false) {
+      writer.uint32(56).bool(message.snapshot);
     }
     return writer;
   },
@@ -1121,6 +1155,14 @@ export const GetRangeRequest: MessageFns<GetRangeRequest> = {
           message.pageSize = reader.int32();
           continue;
         }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.snapshot = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1146,6 +1188,7 @@ export const GetRangeRequest: MessageFns<GetRangeRequest> = {
         : isSet(object.page_size)
         ? globalThis.Number(object.page_size)
         : 0,
+      snapshot: isSet(object.snapshot) ? globalThis.Boolean(object.snapshot) : false,
     };
   },
 
@@ -1169,6 +1212,9 @@ export const GetRangeRequest: MessageFns<GetRangeRequest> = {
     if (message.pageSize !== 0) {
       obj.pageSize = Math.round(message.pageSize);
     }
+    if (message.snapshot !== false) {
+      obj.snapshot = message.snapshot;
+    }
     return obj;
   },
 
@@ -1183,6 +1229,7 @@ export const GetRangeRequest: MessageFns<GetRangeRequest> = {
     message.limit = object.limit ?? 0;
     message.descending = object.descending ?? false;
     message.pageSize = object.pageSize ?? 0;
+    message.snapshot = object.snapshot ?? false;
     return message;
   },
 };
@@ -1248,13 +1295,16 @@ export const GetRangePage: MessageFns<GetRangePage> = {
 };
 
 function createBasePipelineGetCommand(): PipelineGetCommand {
-  return { keys: [] };
+  return { keys: [], snapshot: false };
 }
 
 export const PipelineGetCommand: MessageFns<PipelineGetCommand> = {
   encode(message: PipelineGetCommand, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     for (const v of message.keys) {
       Key.encode(v!, writer.uint32(10).fork()).join();
+    }
+    if (message.snapshot !== false) {
+      writer.uint32(16).bool(message.snapshot);
     }
     return writer;
   },
@@ -1274,6 +1324,14 @@ export const PipelineGetCommand: MessageFns<PipelineGetCommand> = {
           message.keys.push(Key.decode(reader, reader.uint32()));
           continue;
         }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.snapshot = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1284,13 +1342,19 @@ export const PipelineGetCommand: MessageFns<PipelineGetCommand> = {
   },
 
   fromJSON(object: any): PipelineGetCommand {
-    return { keys: globalThis.Array.isArray(object?.keys) ? object.keys.map((e: any) => Key.fromJSON(e)) : [] };
+    return {
+      keys: globalThis.Array.isArray(object?.keys) ? object.keys.map((e: any) => Key.fromJSON(e)) : [],
+      snapshot: isSet(object.snapshot) ? globalThis.Boolean(object.snapshot) : false,
+    };
   },
 
   toJSON(message: PipelineGetCommand): unknown {
     const obj: any = {};
     if (message.keys?.length) {
       obj.keys = message.keys.map((e) => Key.toJSON(e));
+    }
+    if (message.snapshot !== false) {
+      obj.snapshot = message.snapshot;
     }
     return obj;
   },
@@ -1301,6 +1365,7 @@ export const PipelineGetCommand: MessageFns<PipelineGetCommand> = {
   fromPartial<I extends Exact<DeepPartial<PipelineGetCommand>, I>>(object: I): PipelineGetCommand {
     const message = createBasePipelineGetCommand();
     message.keys = object.keys?.map((e) => Key.fromPartial(e)) || [];
+    message.snapshot = object.snapshot ?? false;
     return message;
   },
 };
@@ -1424,7 +1489,7 @@ export const PipelineDeleteCommand: MessageFns<PipelineDeleteCommand> = {
 };
 
 function createBasePipelineGetRangeCommand(): PipelineGetRangeCommand {
-  return { low: undefined, high: undefined, limit: 0, descending: false };
+  return { low: undefined, high: undefined, limit: 0, descending: false, snapshot: false };
 }
 
 export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
@@ -1440,6 +1505,9 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
     }
     if (message.descending !== false) {
       writer.uint32(32).bool(message.descending);
+    }
+    if (message.snapshot !== false) {
+      writer.uint32(40).bool(message.snapshot);
     }
     return writer;
   },
@@ -1483,6 +1551,14 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
           message.descending = reader.bool();
           continue;
         }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.snapshot = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1498,6 +1574,7 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
       high: isSet(object.high) ? Key.fromJSON(object.high) : undefined,
       limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
       descending: isSet(object.descending) ? globalThis.Boolean(object.descending) : false,
+      snapshot: isSet(object.snapshot) ? globalThis.Boolean(object.snapshot) : false,
     };
   },
 
@@ -1515,6 +1592,9 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
     if (message.descending !== false) {
       obj.descending = message.descending;
     }
+    if (message.snapshot !== false) {
+      obj.snapshot = message.snapshot;
+    }
     return obj;
   },
 
@@ -1527,6 +1607,7 @@ export const PipelineGetRangeCommand: MessageFns<PipelineGetRangeCommand> = {
     message.high = (object.high !== undefined && object.high !== null) ? Key.fromPartial(object.high) : undefined;
     message.limit = object.limit ?? 0;
     message.descending = object.descending ?? false;
+    message.snapshot = object.snapshot ?? false;
     return message;
   },
 };

@@ -63,7 +63,16 @@ impl PipelineBuilder {
     }
 
     /// Add a `get` command: fetch the given keys.
-    pub fn get(mut self, keys: &[Key]) -> Self {
+    pub fn get(self, keys: &[Key]) -> Self {
+        self.get_inner(keys, false)
+    }
+
+    /// Add a snapshot `get` command: fetch keys without conflict tracking.
+    pub fn get_snapshot(self, keys: &[Key]) -> Self {
+        self.get_inner(keys, true)
+    }
+
+    fn get_inner(mut self, keys: &[Key], snapshot: bool) -> Self {
         self.commands.push(PipelineCommand {
             command: Some(proto::pipeline_command::Command::Get(PipelineGetCommand {
                 keys: keys
@@ -72,6 +81,7 @@ impl PipelineBuilder {
                         packed: k.0.to_vec(),
                     })
                     .collect(),
+                snapshot,
             })),
         });
         self
@@ -113,6 +123,8 @@ impl PipelineBuilder {
     }
 
     /// Add a `get_range` command: collect all key-value pairs in `[low, high)`.
+    ///
+    /// Set `opts.snapshot = true` for a snapshot read (no conflict tracking).
     pub fn get_range(mut self, low: Key, high: Key, opts: RangeOptions) -> Self {
         self.commands.push(PipelineCommand {
             command: Some(proto::pipeline_command::Command::GetRange(
@@ -125,6 +137,7 @@ impl PipelineBuilder {
                     }),
                     limit: opts.limit,
                     descending: opts.descending,
+                    snapshot: opts.snapshot,
                 },
             )),
         });

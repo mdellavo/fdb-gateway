@@ -266,7 +266,11 @@ impl FdbGateway for GatewayServer {
                     .as_ref()
                     .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
-                let futs: Vec<_> = req.keys.iter().map(|k| trx.get(&k.packed, false)).collect();
+                let futs: Vec<_> = req
+                    .keys
+                    .iter()
+                    .map(|k| trx.get(&k.packed, req.snapshot))
+                    .collect();
                 let raw = future::join_all(futs).await;
 
                 raw.into_iter()
@@ -425,6 +429,7 @@ impl FdbGateway for GatewayServer {
             None
         };
         let descending = req.descending;
+        let snapshot = req.snapshot;
         let metrics = Arc::clone(&self.metrics);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetRangePage, Status>>(4);
@@ -473,7 +478,7 @@ impl FdbGateway for GatewayServer {
                             ..RangeOption::from((current_low.as_slice(), current_high.as_slice()))
                         };
 
-                        match trx.get_range(&opt, 1, false).await {
+                        match trx.get_range(&opt, 1, snapshot).await {
                             Ok(v) => v,
                             Err(e) => {
                                 metrics.fdb_errors.with_label_values(&["get_range"]).inc();
@@ -570,7 +575,11 @@ impl FdbGateway for GatewayServer {
                 match cmd.command {
                     Some(PipelineCmd::Get(g)) => {
                         let t = trx.as_ref().unwrap();
-                        let futs: Vec<_> = g.keys.iter().map(|k| t.get(&k.packed, false)).collect();
+                        let futs: Vec<_> = g
+                            .keys
+                            .iter()
+                            .map(|k| t.get(&k.packed, g.snapshot))
+                            .collect();
                         let raw = future::join_all(futs).await;
                         let key_results = raw
                             .into_iter()
@@ -663,15 +672,15 @@ impl FdbGateway for GatewayServer {
                             let page = trx
                                 .as_ref()
                                 .unwrap()
-                                .get_range(&opt, 1, false)
+                                .get_range(&opt, 1, r.snapshot)
                                 .await
                                 .map_err(|e| {
-                                    self.metrics
-                                        .fdb_errors
-                                        .with_label_values(&["execute_pipeline"])
-                                        .inc();
-                                    Status::internal(e.to_string())
-                                })?;
+                                self.metrics
+                                    .fdb_errors
+                                    .with_label_values(&["execute_pipeline"])
+                                    .inc();
+                                Status::internal(e.to_string())
+                            })?;
                             if page.is_empty() {
                                 break;
                             }

@@ -71,12 +71,18 @@ class AsyncTransaction:
 
     # ---- Data operations ----
 
-    async def get(self, keys: list[Key]) -> list[tuple[Key, Value | None]]:
+    async def get(
+        self,
+        keys: list[Key],
+        *,
+        snapshot: bool = False,
+    ) -> list[tuple[Key, Value | None]]:
         self._check()
         resp = await self._stub.Get(
             pb2.GetRequest(
                 transaction_id=self._id,
                 keys=[pb2.Key(packed=self._full_key(k).pack()) for k in keys],
+                snapshot=snapshot,
             )
         )
         self._keys_read += len(keys)
@@ -118,6 +124,8 @@ class AsyncTransaction:
         limit: int = 0,
         descending: bool = False,
         page_size: int = 1000,
+        *,
+        snapshot: bool = False,
     ) -> AsyncIterator[tuple[Key, Value]]:
         """
         Async generator that yields (Key, Value) tuples across all stream pages.
@@ -131,6 +139,7 @@ class AsyncTransaction:
                 limit=limit,
                 descending=descending,
                 page_size=page_size,
+                snapshot=snapshot,
             )
         )
         async for page in stream:

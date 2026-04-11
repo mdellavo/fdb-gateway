@@ -337,6 +337,7 @@ async fn cmd_get_range(
         limit: args.limit,
         descending: args.reverse,
         page_size: args.page_size,
+        snapshot: false,
     };
 
     let mut tr = client.begin().await.context("begin transaction")?;
@@ -532,6 +533,7 @@ async fn cmd_pipeline(
                         limit: *limit,
                         descending: *descending,
                         page_size: 0,
+                        snapshot: false,
                     },
                 );
             }

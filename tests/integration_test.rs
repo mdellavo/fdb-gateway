@@ -160,6 +160,7 @@ async fn test_set_get_roundtrip() {
         .get(GetRequest {
             transaction_id: txn_id2.clone(),
             keys: vec![key.clone()],
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -191,6 +192,7 @@ async fn test_missing_key_returns_none() {
         .get(GetRequest {
             transaction_id: txn_id.clone(),
             keys: vec![key],
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -245,6 +247,7 @@ async fn test_rollback_discards_writes() {
         .get(GetRequest {
             transaction_id: txn_id2.clone(),
             keys: vec![key],
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -317,6 +320,7 @@ async fn test_delete() {
         .get(GetRequest {
             transaction_id: txn_id3.clone(),
             keys: vec![key],
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -386,6 +390,7 @@ async fn test_get_range_streaming() {
             limit: 0,
             descending: false,
             page_size: 10,
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -462,6 +467,7 @@ async fn test_get_range_with_limit() {
             limit: 5,
             descending: false,
             page_size: 100,
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -534,6 +540,7 @@ async fn test_get_range_descending() {
             limit: 0,
             descending: true,
             page_size: 100,
+            snapshot: false,
         })
         .await
         .unwrap()
@@ -605,6 +612,7 @@ async fn test_batch_get() {
         .get(GetRequest {
             transaction_id: txn_id2.clone(),
             keys: vec![k1, k2, missing],
+            snapshot: false,
         })
         .await
         .unwrap()

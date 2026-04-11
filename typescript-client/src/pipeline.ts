@@ -80,11 +80,12 @@ export class PipelineBuilder {
   constructor(private readonly stub: ProtoClient) {}
 
   /** Add a `get` command: fetch the given keys. */
-  get(keys: Key[]): this {
+  get(keys: Key[], opts?: { snapshot?: boolean }): this {
     this.commands.push(
       PipelineCommand.create({
         get: PipelineGetCommand.create({
           keys: keys.map((k) => ProtoKey.create({ packed: k.packed })),
+          snapshot: opts?.snapshot ?? false,
         }),
       }),
     );
@@ -128,7 +129,11 @@ export class PipelineBuilder {
    * @param opts.limit - Maximum pairs to return (`0` = no limit).
    * @param opts.descending - Iterate from `high` toward `low` when `true`.
    */
-  getRange(low: Key, high: Key, opts: { limit?: number; descending?: boolean } = {}): this {
+  getRange(
+    low: Key,
+    high: Key,
+    opts: { limit?: number; descending?: boolean; snapshot?: boolean } = {},
+  ): this {
     this.commands.push(
       PipelineCommand.create({
         getRange: PipelineGetRangeCommand.create({
@@ -136,6 +141,7 @@ export class PipelineBuilder {
           high: ProtoKey.create({ packed: high.packed }),
           limit: opts.limit ?? 0,
           descending: opts.descending ?? false,
+          snapshot: opts.snapshot ?? false,
         }),
       }),
     );

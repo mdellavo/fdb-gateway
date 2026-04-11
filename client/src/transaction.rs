@@ -46,6 +46,18 @@ impl Transaction {
         )
     }
 
+    /// Snapshot read: fetch keys without adding them to the read conflict set.
+    ///
+    /// See [`AsyncTransaction::get_snapshot`](crate::AsyncTransaction::get_snapshot).
+    pub fn get_snapshot(&mut self, keys: &[Key]) -> Result<Vec<Option<Value>>> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .get_snapshot(keys),
+        )
+    }
+
     /// Write multiple key-value pairs atomically within this transaction.
     pub fn set(&mut self, entries: &[(Key, Value)]) -> Result<()> {
         self.rt.block_on(

@@ -705,3 +705,111 @@ async fn sync_metrics_basic() {
     .await
     .unwrap();
 }
+
+// ── Snapshot tests ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_snapshot_get_returns_value() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "k"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("snap-val"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get_snapshot(&[key.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], Some(Value::from("snap-val")));
+}
+
+#[tokio::test]
+async fn async_snapshot_get_missing_key() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "missing"));
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get_snapshot(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], None);
+}
+
+#[tokio::test]
+async fn async_snapshot_get_range() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let low = Key::from_tuple((ns.as_str(), "a"));
+    let high = Key::from_tuple((ns.as_str(), "z"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[
+        (Key::from_tuple((ns.as_str(), "a")), Value::from("1")),
+        (Key::from_tuple((ns.as_str(), "b")), Value::from("2")),
+        (Key::from_tuple((ns.as_str(), "c")), Value::from("3")),
+    ])
+    .await
+    .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let mut stream = tr
+        .get_range(
+            low,
+            high,
+            RangeOptions {
+                snapshot: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut count = 0;
+    while let Some(item) = stream.next().await {
+        item.unwrap();
+        count += 1;
+    }
+    tr.commit().await.unwrap();
+
+    assert_eq!(count, 3);
+}
+
+#[tokio::test]
+async fn sync_snapshot_get_returns_value() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+
+        let ns = Uuid::new_v4().to_string();
+        let key = Key::from_tuple((ns.as_str(), "k"));
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[(key.clone(), Value::from("sync-snap"))]).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let vals = tr.get_snapshot(&[key]).unwrap();
+        tr.commit().unwrap();
+
+        assert_eq!(vals[0], Some(Value::from("sync-snap")));
+    })
+    .await
+    .unwrap();
+}
