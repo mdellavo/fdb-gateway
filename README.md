@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, snapshot reads, per-transaction metrics, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -104,6 +104,40 @@ const results = await client
 // results[0].kind === "set"
 // results[1].kind === "get", results[1].values[0]?.toString() === "v1"
 // results[2].kind === "commit"
+```
+
+**Snapshot reads** — skip conflict tracking for read-heavy workloads:
+
+```typescript
+// Snapshot get: concurrent writes to this key won't abort the transaction
+const tr = await client.begin();
+const [val] = await tr.get([Key.pack("counter")], { snapshot: true });
+await tr.commit();
+
+// Snapshot range scan
+const tr2 = await client.begin();
+for await (const [key, val] of tr2.getRange(low, high, { snapshot: true })) {
+  console.log(key.unpack(), val.toString());
+}
+await tr2.commit();
+
+// Snapshot in a pipeline
+const results = await client
+  .pipeline()
+  .get([Key.pack("counter")], { snapshot: true })
+  .getRange(low, high, { snapshot: true })
+  .execute();
+```
+
+**Per-transaction metrics** — `commit()` returns read/write counts and latency:
+
+```typescript
+const tr = await client.begin();
+await tr.set([[Key.pack("k"), new Value("v")]]);
+const [val] = await tr.get([Key.pack("k")]);
+const metrics = await tr.commit();
+// metrics.keysWritten === 1, metrics.keysRead === 1
+// metrics.commitLatencyMs > 0, metrics.conflictRetries === 0
 ```
 
 **TLS + JWT:**
@@ -207,6 +241,40 @@ results = await client.pipeline() \
     .set([(Key(["k"]), Value(b"v"))]) \
     .get([Key(["k"])]) \
     .execute()
+```
+
+**Snapshot reads** — skip conflict tracking for read-heavy workloads:
+
+```python
+# Snapshot get: concurrent writes to this key won't abort the transaction
+tr = client.start_transaction()
+results = tr.get([Key(["counter"])], snapshot=True)
+tr.commit()
+
+# Snapshot range scan
+tr = client.start_transaction()
+for key, val in tr.get_range(Key(["a"]), Key(["z"]), snapshot=True):
+    print(key, val.value)
+tr.commit()
+
+# Snapshot in a pipeline
+results = (
+    client.pipeline()
+    .get([Key(["counter"])], snapshot=True)
+    .get_range(Key(["a"]), Key(["z"]), snapshot=True)
+    .execute()
+)
+```
+
+**Per-transaction metrics** — `commit()` returns read/write counts and latency:
+
+```python
+tr = client.start_transaction()
+tr.set([(Key(["k"]), Value(b"v"))])
+tr.get([Key(["k"])])
+metrics = tr.commit()
+# metrics.keys_written == 1, metrics.keys_read == 1
+# metrics.commit_latency_ms > 0, metrics.conflict_retries == 0
 ```
 
 **`@transactional`** — creates a transaction, commits, retries on FDB conflict:
@@ -314,6 +382,46 @@ async fn main() -> fdb_gateway_client::Result<()> {
 
     Ok(())
 }
+```
+
+**Snapshot reads** — skip conflict tracking for read-heavy workloads:
+
+```rust
+// Snapshot get: concurrent writes to this key won't abort the transaction
+let mut tr = client.begin().await?;
+let vals = tr.get_snapshot(&[Key::from_tuple(("counter",))]).await?;
+tr.commit().await?;
+
+// Snapshot range scan via RangeOptions
+let mut tr = client.begin().await?;
+let mut stream = tr.get_range(
+    Key::from_tuple(("a",)),
+    Key::from_tuple(("z",)),
+    RangeOptions { snapshot: true, ..Default::default() },
+).await?;
+while let Some((key, val)) = stream.next().await.transpose()? {
+    println!("{:?} = {:?}", key, val);
+}
+tr.commit().await?;
+
+// Snapshot in a pipeline
+let results = client
+    .pipeline()
+    .get_snapshot(&[Key::from_tuple(("counter",))])
+    .get_range(low, high, RangeOptions { snapshot: true, ..Default::default() })
+    .execute()
+    .await?;
+```
+
+**Per-transaction metrics** — `commit()` returns read/write counts and latency:
+
+```rust
+let mut tr = client.begin().await?;
+tr.set(&[(Key::from_tuple(("k",)), Value::from("v"))]).await?;
+tr.get(&[Key::from_tuple(("k",))]).await?;
+let metrics = tr.commit().await?;
+// metrics.keys_written == 1, metrics.keys_read == 1
+// metrics.commit_latency_ms > 0.0, metrics.conflict_retries == 0
 ```
 
 **Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
@@ -689,16 +797,16 @@ Both Python and TypeScript test suites require `docker compose build` before the
 ### Transactions & API
 - [ ] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
 - [ ] **Atomic mutations** — expose FDB built-in ops (`add`, `bit_and`, `compare_and_clear`, `set_versionstamped_key`) as a batch RPC
-- [ ] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
+- [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 
 ### Observability
-- [ ] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
-- [ ] **Per-transaction metrics** — read/write counts, conflict retries, and commit latency histograms per transaction
+- [x] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
+- [x] **Per-transaction metrics** — read/write counts, conflict retries, and commit latency returned by `commit()`
 - [ ] **Structured access logs** — log each RPC with transaction ID, key count, latency, and outcome
 
 ### Reliability & Operations
-- [ ] **Transaction TTL reaper** — background task to expire and roll back transactions idle for more than N seconds, bounding `DashMap` memory growth
+- [x] **Transaction TTL reaper** — background task to expire and roll back transactions idle for more than 5.5 seconds, bounding `DashMap` memory growth
 - [ ] **Rate limiting** — per-client / per-JWT-subject token-bucket rate limiting via Tower middleware
 - [ ] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
 - [ ] **Write-path health check** — extend `/healthz/ready` to verify the write path, not just read version
