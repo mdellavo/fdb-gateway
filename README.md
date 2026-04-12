@@ -62,6 +62,37 @@ await tr3.commit();
 client.close();
 ```
 
+**Deleting data** — remove individual keys, clear a key range, or clear all keys under a prefix:
+
+```typescript
+// Remove specific keys
+const tr = await client.begin();
+await tr.delete([Key.pack("users", 42, "name"), Key.pack("users", 42, "age")]);
+await tr.commit();
+
+// Clear all keys in [low, high)
+const tr2 = await client.begin();
+await tr2.clearRange(Key.pack("users", 42), Key.pack("users", 43));
+await tr2.commit();
+
+// Clear all keys under a tuple prefix (equivalent to clearRange with strinc upper bound)
+const tr3 = await client.begin();
+await tr3.clearRangePrefix(Key.pack("users", 42));
+await tr3.commit();
+```
+
+**`getRangePrefix`** — iterate all keys sharing a tuple prefix (shorthand for `getRange` with an auto-computed upper bound):
+
+```typescript
+const tr = await client.begin();
+for await (const [key, val] of tr.getRangePrefix(Key.pack("users", 42))) {
+  console.log(key.unpack(), val.toString()); // all ("users", 42, ...) keys
+}
+await tr.commit();
+```
+
+Accepts the same `limit`, `descending`, `pageSize`, and `snapshot` options as `getRange`.
+
 **Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
 
 ```typescript
@@ -105,6 +136,8 @@ const results = await client
 // results[1].kind === "get", results[1].values[0]?.toString() === "v1"
 // results[2].kind === "commit"
 ```
+
+Pipeline supports all write operations: `set`, `delete`, `clearRange`, `clearRangePrefix`, all atomic mutations, and `getRange` / `get` (with optional `snapshot: true`). An explicit `.commit()` can be placed anywhere in the chain; if omitted the server commits after the last command.
 
 **Atomic mutations** — server-side operations that never conflict with each other:
 
@@ -203,6 +236,13 @@ const client = FdbGatewayClient.connect("localhost:50051", {
 });
 ```
 
+**`ping()`** — measure round-trip latency to the gateway:
+
+```typescript
+const latencyMs = await client.ping();
+console.log(`gateway latency: ${latencyMs.toFixed(1)} ms`);
+```
+
 ### Python
 
 ```bash
@@ -235,6 +275,32 @@ with FdbGatewayClient("localhost:50051") as client:
             print(key, val.value)
 
 ```
+
+**Deleting data** — remove individual keys, clear a key range, or clear all keys under a prefix:
+
+```python
+# Remove specific keys
+with client.start_transaction() as tr:
+    tr.delete([Key(["users", 42, "name"]), Key(["users", 42, "age"])])
+
+# Clear all keys in [low, high)
+with client.start_transaction() as tr:
+    tr.clear_range(Key(["users", 42]), Key(["users", 43]))
+
+# Clear all keys under a tuple prefix (equivalent to clear_range with strinc upper bound)
+with client.start_transaction() as tr:
+    tr.clear_range_prefix(Key(["users", 42]))
+```
+
+**`get_range_prefix`** — iterate all keys sharing a tuple prefix (shorthand for `get_range` with an auto-computed upper bound):
+
+```python
+with client.start_transaction() as tr:
+    for key, val in tr.get_range_prefix(Key(["users", 42])):
+        print(key, val.value)  # all Key(["users", 42, ...]) entries
+```
+
+Accepts the same `limit`, `descending`, `page_size`, and `snapshot` kwargs as `get_range`.
 
 **Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
 
@@ -285,6 +351,8 @@ with FdbGatewayClient("localhost:50051") as client:
 ```
 
 An explicit `.commit()` call can be placed at any point to commit mid-pipeline. If omitted, the server commits automatically after the last command.
+
+Pipeline supports all write operations: `set`, `delete`, `clear_range`, `clear_range_prefix`, all atomic mutations, and `get` / `get_range` (with optional `snapshot=True`).
 
 **Async pipeline:**
 
@@ -443,6 +511,14 @@ with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as cl
     ...
 ```
 
+**`ping()`** — measure round-trip latency to the gateway:
+
+```python
+with FdbGatewayClient("localhost:50051") as client:
+    latency = client.ping()   # returns round-trip time in seconds
+    print(f"gateway latency: {latency * 1000:.1f} ms")
+```
+
 ### Rust
 
 Add to `Cargo.toml`:
@@ -500,6 +576,40 @@ async fn main() -> fdb_gateway_client::Result<()> {
 }
 ```
 
+**Deleting data** — remove individual keys, clear a key range, or clear all keys under a prefix:
+
+```rust
+// Remove specific keys
+let mut tr = client.begin().await?;
+tr.delete(&[Key::from_tuple(("users", 42i64, "name")), Key::from_tuple(("users", 42i64, "age"))]).await?;
+tr.commit().await?;
+
+// Clear all keys in [low, high)
+let mut tr = client.begin().await?;
+tr.clear_range(Key::from_tuple(("users", 42i64)), Key::from_tuple(("users", 43i64))).await?;
+tr.commit().await?;
+
+// Clear all keys under a tuple prefix
+let mut tr = client.begin().await?;
+tr.clear_range_prefix(Key::from_tuple(("users", 42i64))).await?;
+tr.commit().await?;
+```
+
+**`get_range_prefix`** — stream all keys sharing a tuple prefix (shorthand for `get_range` with a strinc upper bound):
+
+```rust
+let mut tr = client.begin().await?;
+let mut stream = tr.get_range_prefix(
+    Key::from_tuple(("users", 42i64)),
+    RangeOptions::default(),
+).await?;
+while let Some((key, val)) = stream.next().await.transpose()? {
+    let (_, id, field): (String, i64, String) = key.unpack_tuple().unwrap();
+    println!("{id}/{field} = {:?}", val);
+}
+tr.commit().await?;
+```
+
 **Atomic mutations** — server-side operations that never conflict with each other:
 
 ```rust
@@ -528,6 +638,8 @@ let results = client
 ```
 
 Available methods: `add`, `bit_and`, `bit_or`, `bit_xor`, `append_if_fits`, `atomic_max`, `atomic_min`, `byte_max`, `byte_min`, `compare_and_clear`, `set_versionstamped_key`, `set_versionstamped_value`.
+
+The pipeline also supports `set`, `delete`, `clear_range`, `clear_range_prefix`, `get`, and `get_range` (the latter two with optional snapshot). Chain any combination before calling `.execute().await?`.
 
 **Snapshot reads** — skip conflict tracking for read-heavy workloads:
 
@@ -690,6 +802,15 @@ let client = AsyncFdbGatewayClient::connect_tls(
 ).await?
 .with_token("<jwt>");
 ```
+
+**`ping()`** — measure round-trip latency to the gateway:
+
+```rust
+let latency: std::time::Duration = client.ping().await?;
+println!("gateway latency: {:.1} ms", latency.as_secs_f64() * 1000.0);
+```
+
+The sync client exposes the same method synchronously: `client.ping() -> Result<Duration>`.
 
 ## Development
 
