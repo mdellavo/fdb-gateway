@@ -996,6 +996,61 @@ clear mykey             # delete a key
 exit
 ```
 
+## Claude command: `/fdb-status`
+
+The project ships a custom Claude Code slash command that fetches the live cluster status JSON and produces a structured health report directly in your conversation.
+
+**Usage** — in any Claude Code session with this repo as the working directory:
+
+```
+/fdb-status
+```
+
+**What it does:**
+
+1. Runs `docker compose exec fdb fdbcli --exec "status json"` to fetch the live cluster status.
+2. Evaluates seven signal areas in priority order: reachability, fault tolerance, data health, latency, transaction conflict rate, QoS / ratekeeper throttling, and per-process health (CPU, disk, memory, data lag).
+3. Assigns each triggered condition a severity: **CRITICAL**, **WARNING**, or **INFO**.
+4. Determines an overall status: **HEALTHY**, **DEGRADED**, or **CRITICAL**.
+5. Maps every issue to a concrete remediation step.
+
+**Example output:**
+
+```
+## FDB Cluster Health Report
+
+**Status:** HEALTHY
+
+### Issues
+None
+
+### Remediation
+None required
+
+### Key Metrics
+| Metric                        | Value                              |
+|-------------------------------|------------------------------------|
+| Database available            | true                               |
+| Database healthy              | true                               |
+| Fault tolerance (availability)| 0 zone failures                    |
+| Fault tolerance (data)        | 0 zone failures                    |
+| Commit latency                | 1.23 ms                            |
+| Read latency                  | 0.45 ms                            |
+| Transaction start latency     | 0.12 ms                            |
+| Transaction rate              | 42/s started, 40/s committed, 0/s conflicted |
+| Conflict rate                 | 0.0%                               |
+| Data state                    | healthy                            |
+| Data moving                   | 0.0 MB in flight                   |
+| Degraded processes            | 0                                  |
+| Processes                     | 1 total                            |
+| TPS limit (ratekeeper)        | 1000000                            |
+| Performance limited by        | workload                           |
+| Min storage free space        | 45.2 GB                            |
+| Min log free space            | 45.2 GB                            |
+```
+
+The command definition lives in `.claude/commands/fdb-status.md`. It requires the compose stack to be running (`docker compose up`). See `docs/fdb-status-json.md` for the full schema of the FDB status JSON document.
+
 ## Benchmarks
 
 Two benchmark binaries are in the `bench/` crate. Build with `cargo build -p fdb-gateway-bench --release` or run directly with `cargo run`.
