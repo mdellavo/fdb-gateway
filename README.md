@@ -1161,28 +1161,39 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
 - [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
+- [ ] **Versionstamp read** — `GetVersionstamp` RPC to retrieve the committed versionstamp after a transaction; enables building monotonic event cursors
+- [ ] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
 
 ### Observability
 - [x] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
 - [x] **Per-transaction metrics** — read/write counts, conflict retries, and commit latency returned by `commit()`
 - [ ] **Structured access logs** — log each RPC with transaction ID, key count, latency, and outcome
+- [ ] **Per-key-range access counters** — track read and write frequency per configurable key prefix bucket; expose as Prometheus metrics for identifying access hotspots before they saturate a shard
+- [ ] **Hot shard detection** — detect storage shards with disproportionate read or write traffic by correlating gateway access counters with `fdb-status-exporter` per-process `query_queue_max` and `run_loop_busy` metrics; emit a warning log and a `fdb_gateway_hot_shard_detected` Prometheus gauge when a shard exceeds configurable thresholds
+- [ ] **Hot shard remediation hints** — when a hot shard is detected, emit structured log events with the offending key prefix and a suggested mitigation strategy (key scatter via hash prefix, workload-based split hint for FDB operators, or read fan-out via replica reads)
+- [ ] **Key access heatmap endpoint** — `GET /metrics/hotkeys` HTTP endpoint that returns the top-N most-accessed key prefixes (reads and writes separately) over a rolling 60-second window; useful for diagnosing hot spots without a full distributed tracing setup
 
 ### Reliability & Operations
 - [x] **Transaction TTL reaper** — background task to expire and roll back transactions idle for more than 5.5 seconds, bounding `DashMap` memory growth
 - [ ] **Rate limiting** — per-client / per-JWT-subject token-bucket rate limiting via Tower middleware
 - [ ] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
 - [ ] **Write-path health check** — extend `/healthz/ready` to verify the write path, not just read version
+- [ ] **Adaptive back-pressure** — monitor `cluster.qos.worst_queue_bytes_storage_server` via the status exporter and automatically apply per-client write throttling at the gateway before FDB's ratekeeper is forced to reject transactions
+- [ ] **Circuit breaker** — trip to an open state when FDB error rates exceed a threshold; return `UNAVAILABLE` immediately rather than queuing RPCs that will time out, preventing cascade overload during FDB brownouts
 
 ### Security
 - [ ] **mTLS** — mutual TLS so clients present certificates validated against a CA
 - [ ] **RBAC** — map JWT claims to allowed key prefixes; enforce at the gateway before touching FDB
 - [ ] **Value encryption** — transparent AES-256-GCM encryption of values at the gateway layer
+- [ ] **Audit log** — append-only log of every write and delete with timestamp, JWT subject, key, and operation; supports compliance requirements without FDB-level auditing
 
 ### Developer Experience
 - [ ] **gRPC-Web / HTTP+JSON transcoding** — expose operations over HTTP/JSON for browser clients and curl
 - [ ] **Cursor-based pagination** — stateless page-token alternative to streaming `GetRange`
 - [ ] **Compression** — gRPC message compression (`gzip`/`zstd`) for large-value workloads via tonic `CompressionEncoding`
 - [ ] **Additional language SDKs** — Go, Java, Ruby clients following the existing pattern
+- [ ] **Schema registry** — optional key-to-protobuf-schema mapping stored in a reserved FDB keyspace; gateway validates and decodes values on read for debugging and introspection
+- [ ] **CLI tool** — a `fdb-gateway-cli` binary wrapping common operations (get, set, scan, delete, ping, status) for use in scripts and CI without writing code
 
 ## Requirements
 
