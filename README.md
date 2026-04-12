@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, snapshot reads, per-transaction metrics, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, per-transaction metrics, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -105,6 +105,33 @@ const results = await client
 // results[1].kind === "get", results[1].values[0]?.toString() === "v1"
 // results[2].kind === "commit"
 ```
+
+**Atomic mutations** — server-side operations that never conflict with each other:
+
+```typescript
+// Increment a little-endian 64-bit counter
+const tr = await client.begin();
+await tr.add(Key.pack("hits"), 1n);
+await tr.commit();
+
+// Bitwise AND / OR / XOR
+await tr.bitAnd(key, Buffer.from([0x0f]));
+await tr.bitOr(key, Buffer.from([0x80]));
+
+// Clear the key only if its value matches
+await tr.compareAndClear(key, Buffer.from("expected"));
+
+// Pipeline: all mutations are sent in one round-trip
+const results = await client.pipeline()
+  .add(Key.pack("counter"), 5n)
+  .bitOr(Key.pack("flags"), Buffer.from([0x01]))
+  .execute();
+// results[0] → { kind: "mutate" }
+// results[1] → { kind: "mutate" }
+// results[2] → { kind: "commit" }
+```
+
+Available methods: `add` (8-byte LE int), `bitAnd`, `bitOr`, `bitXor`, `appendIfFits`, `atomicMax`, `atomicMin`, `byteMax`, `byteMin`, `compareAndClear`, `setVersionstampedKey`, `setVersionstampedValue`.
 
 **Snapshot reads** — skip conflict tracking for read-heavy workloads:
 
@@ -242,6 +269,38 @@ results = await client.pipeline() \
     .get([Key(["k"])]) \
     .execute()
 ```
+
+**Atomic mutations** — server-side operations that never conflict with each other:
+
+```python
+import struct
+
+# Increment a little-endian 64-bit counter
+with client.start_transaction() as tr:
+    tr.add(Key(["hits"]), 1)   # delta is an int, auto-encoded as 8-byte LE
+
+# Bitwise AND / OR / XOR
+with client.start_transaction() as tr:
+    tr.bit_and(Key(["mask"]), b"\x0f")
+    tr.bit_or(Key(["flags"]), b"\x80")
+
+# Clear the key only if its value matches
+with client.start_transaction() as tr:
+    tr.compare_and_clear(Key(["lock"]), b"expected")
+
+# Pipeline: all mutations in one round-trip
+results = (
+    client.pipeline()
+    .add(Key(["counter"]), 5)
+    .bit_or(Key(["flags"]), b"\x01")
+    .execute()
+)
+# results[0] → None (mutate, no payload)
+# results[1] → None
+# results[2] → None (implicit commit)
+```
+
+Available methods: `add`, `bit_and`, `bit_or`, `bit_xor`, `append_if_fits`, `atomic_max`, `atomic_min`, `byte_max`, `byte_min`, `compare_and_clear`, `set_versionstamped_key`, `set_versionstamped_value`.
 
 **Snapshot reads** — skip conflict tracking for read-heavy workloads:
 
@@ -383,6 +442,35 @@ async fn main() -> fdb_gateway_client::Result<()> {
     Ok(())
 }
 ```
+
+**Atomic mutations** — server-side operations that never conflict with each other:
+
+```rust
+// Increment a little-endian 64-bit counter (delta: i64)
+let mut tr = client.begin().await?;
+tr.add(Key::from_tuple(("hits",)), 1).await?;
+tr.commit().await?;
+
+// Bitwise AND / OR / XOR
+tr.bit_and(key.clone(), Value::from([0x0fu8].as_ref())).await?;
+tr.bit_or(key.clone(),  Value::from([0x80u8].as_ref())).await?;
+
+// Clear the key only if its value matches
+tr.compare_and_clear(key.clone(), Value::from("expected")).await?;
+
+// Pipeline: all mutations in one round-trip
+let results = client
+    .pipeline()
+    .add(Key::from_tuple(("counter",)), 5)
+    .bit_or(Key::from_tuple(("flags",)), Value::from([0x01u8].as_ref()))
+    .execute()
+    .await?;
+// results[0] → PipelineResult::Mutate
+// results[1] → PipelineResult::Mutate
+// results[2] → PipelineResult::Commit
+```
+
+Available methods: `add`, `bit_and`, `bit_or`, `bit_xor`, `append_if_fits`, `atomic_max`, `atomic_min`, `byte_max`, `byte_min`, `compare_and_clear`, `set_versionstamped_key`, `set_versionstamped_value`.
 
 **Snapshot reads** — skip conflict tracking for read-heavy workloads:
 
@@ -796,7 +884,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 
 ### Transactions & API
 - [ ] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
-- [ ] **Atomic mutations** — expose FDB built-in ops (`add`, `bit_and`, `compare_and_clear`, `set_versionstamped_key`) as a batch RPC
+- [x] **Atomic mutations** — 12 named ops (`add`, `bit_and/or/xor`, `compare_and_clear`, `set_versionstamped_key/value`, etc.) via a `Mutate` RPC and pipeline command
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 
