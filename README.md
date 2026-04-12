@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, per-transaction metrics, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, per-transaction metrics, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -155,6 +155,31 @@ const results = await client
   .getRange(low, high, { snapshot: true })
   .execute();
 ```
+
+**Mapped range** — scan a primary range and fetch a secondary range for each entry in one FDB round-trip (FDB 7.1+ secondary-index pattern):
+
+```typescript
+import { packTuple } from "fdb-gateway-client";
+
+// Data layout:
+//   ("data",  ns, id) → value bytes   ← data table
+//   ("index", ns, id) → ""            ← index table
+//
+// Mapper: for each index key ("index", ns, id), fetch all keys under ("data", ns, id, ...)
+const mapper = Buffer.from(packTuple(["data", ns, "{K[2]}", "{...}"]));
+const low  = Key.pack("index", ns);
+const high = Key.pack("index", ns + "\x00");
+
+const tr = await client.begin();
+for await (const mkv of tr.getMappedRange(low, high, mapper)) {
+  const [, , id] = mkv.key.unpack();       // index key: ("index", ns, id)
+  const [dataKey, dataVal] = mkv.mapped[0]; // secondary row
+  console.log(id, dataVal.toString());
+}
+await tr.commit();
+```
+
+`getMappedRange(low, high, mapper, opts?)` accepts the same `limit`, `descending`, `pageSize` options as `getRange`. The `mapper` is a FDB-tuple-encoded byte sequence with `{K[N]}` placeholders (substituted from the primary key) and a `{...}` suffix (scan all sub-keys). Snapshot mode is **not** supported by FDB for mapped ranges.
 
 **Per-transaction metrics** — `commit()` returns read/write counts and latency:
 
@@ -323,6 +348,38 @@ results = (
     .get_range(Key(["a"]), Key(["z"]), snapshot=True)
     .execute()
 )
+```
+
+**Mapped range** — scan a primary range and fetch a secondary range for each entry in one FDB round-trip (FDB 7.1+ secondary-index pattern):
+
+```python
+import fdb.tuple as fdb_tuple
+
+# Data layout:
+#   ("data",  ns, id) → value bytes   ← data table
+#   ("index", ns, id) → b""           ← index table
+#
+# Mapper: for each index key ("index", ns, id), fetch all keys under ("data", ns, id, ...)
+mapper = fdb_tuple.pack(("data", ns, "{K[2]}", "{...}"))
+low  = Key(["index", ns])
+high = Key(["index", ns + "\x00"])
+
+with client.start_transaction() as tr:
+    for mkv in tr.get_mapped_range(low, high, mapper):
+        _, _, i = mkv.key          # index key: ("index", ns, i)
+        dk, dv = mkv.mapped[0]    # secondary row
+        print(i, dv.value)
+```
+
+`get_mapped_range(low, high, mapper, *, limit=0, descending=False, page_size=1000, snapshot=False)` — yields `MappedKeyValue` instances with `key`, `value`, `begin_range` (bytes), `end_range` (bytes), and `mapped` (list of `(Key, Value)` pairs). Snapshot mode is **not** supported by FDB for mapped ranges.
+
+The async client exposes the same method as an async generator:
+
+```python
+async with await client.start_transaction() as tr:
+    async for mkv in tr.get_mapped_range(low, high, mapper):
+        _, _, i = mkv.key
+        dk, dv = mkv.mapped[0]
 ```
 
 **Per-transaction metrics** — `commit()` returns read/write counts and latency:
@@ -499,6 +556,46 @@ let results = client
     .get_range(low, high, RangeOptions { snapshot: true, ..Default::default() })
     .execute()
     .await?;
+```
+
+**Mapped range** — scan a primary range and fetch a secondary range for each entry in one FDB round-trip (FDB 7.1+ secondary-index pattern):
+
+```rust
+use fdb_gateway_client::{MappedKeyValue, RangeOptions};
+use foundationdb::tuple::pack as fdb_pack;
+use futures::StreamExt;
+
+// Data layout:
+//   ("data",  ns, pk, "v") → value bytes   ← data table
+//   ("index", ns, pk)      → b""           ← index table
+//
+// Mapper: for each index key ("index", ns, pk), fetch all keys under ("data", ns, pk, ...)
+let mapper = bytes::Bytes::from(fdb_pack(&("data", ns.as_str(), "{K[2]}", "{...}")));
+let low  = Key::from_tuple(("index", ns.as_str()));
+let high = Key::from_tuple(("index", format!("{ns}\x00").as_str()));
+
+let mut tr = client.begin().await?;
+let stream = tr.get_mapped_range(low, high, mapper, RangeOptions::default()).await?;
+futures::pin_mut!(stream);
+while let Some(mkv) = stream.next().await {
+    let mkv = mkv?;
+    let (_, _, pk): (String, String, i32) = mkv.key.unpack_tuple()?;
+    let (dk, dv) = &mkv.mapped[0];
+    println!("{pk}: {}", String::from_utf8_lossy(dv.as_bytes()));
+}
+tr.commit().await?;
+```
+
+`get_mapped_range` returns a `MappedKeyValueStream`. Each `MappedKeyValue` has `key`, `value`, `begin_range`, `end_range` (all `Key`), and `mapped` (`Vec<(Key, Value)>`). The mapper format follows FDB's tuple-layer convention: `{K[N]}` is substituted with the N-th component of the primary key; `{...}` at the end means "all sub-keys under this prefix". Snapshot mode is **not** supported by FDB for mapped ranges.
+
+The sync client exposes the same method, returning `Vec<MappedKeyValue>`:
+
+```rust
+use fdb_gateway_client::{FdbGatewayClient, RangeOptions};
+
+let mut tr = client.begin()?;
+let results = tr.get_mapped_range(low, high, mapper, RangeOptions::default())?;
+tr.commit()?;
 ```
 
 **Per-transaction metrics** — `commit()` returns read/write counts and latency:
@@ -886,6 +983,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [ ] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
 - [x] **Atomic mutations** — 12 named ops (`add`, `bit_and/or/xor`, `compare_and_clear`, `set_versionstamped_key/value`, etc.) via a `Mutate` RPC and pipeline command
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
+- [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
 - [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 
 ### Observability
