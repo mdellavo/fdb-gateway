@@ -69,6 +69,31 @@ message GetRangePage {
   repeated KeyValue results = 1;
 }
 
+message GetMappedRangeRequest {
+  string transaction_id = 1;
+  Key    low            = 2;
+  Key    high           = 3;
+  bytes  mapper         = 4; // FDB mapper bytes; passed opaque to fdb_transaction_get_mapped_range
+  int32  limit          = 5; // max total primary results, 0 = no limit
+  bool   descending     = 6;
+  int32  page_size      = 7; // primary results per page, 0 = server default (1000)
+  bool   snapshot       = 8;
+}
+
+// A single entry returned by GetMappedRange: the primary key/value plus the
+// secondary range that the mapper resolved to and its key-value pairs.
+message MappedKeyValue {
+  Key               key         = 1; // primary key
+  bytes             value       = 2; // primary value
+  Key               begin_range = 3; // actual begin of the secondary range FDB scanned
+  Key               end_range   = 4; // actual end of the secondary range
+  repeated KeyValue mapped      = 5; // key-value pairs from the secondary scan
+}
+
+message GetMappedRangePage {
+  repeated MappedKeyValue results = 1;
+}
+
 message MutateRequest {
   string       transaction_id = 1;
   MutationType mutation_type  = 2;
@@ -170,6 +195,9 @@ service FdbGateway {
 
   // Server-streaming: sends pages until range is exhausted or limit reached.
   rpc GetRange (GetRangeRequest) returns (stream GetRangePage);
+
+  // Server-streaming: pages of MappedKeyValue until range exhausted or limit reached.
+  rpc GetMappedRange (GetMappedRangeRequest) returns (stream GetMappedRangePage);
 
   // Execute multiple commands in one transaction with a single round-trip.
   rpc ExecutePipeline (ExecutePipelineRequest) returns (ExecutePipelineResponse);

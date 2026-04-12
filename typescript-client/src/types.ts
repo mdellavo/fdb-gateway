@@ -150,6 +150,25 @@ export class Value {
   }
 }
 
+/**
+ * A single entry returned by {@link Transaction.getMappedRange}.
+ *
+ * Contains the primary key/value matched by the range scan, the actual
+ * secondary range FDB resolved, and all key-value pairs from the secondary scan.
+ */
+export interface MappedKeyValue {
+  /** The matched primary key (prefix-stripped). */
+  key: Key;
+  /** The matched primary value. */
+  value: Value;
+  /** Actual beginning of the secondary range FDB scanned (prefix-stripped). */
+  beginRange: Key;
+  /** Actual end of the secondary range FDB scanned (prefix-stripped). */
+  endRange: Key;
+  /** Key-value pairs from the secondary range scan (keys prefix-stripped). */
+  mapped: Array<[Key, Value]>;
+}
+
 export { type TupleItem };
 
 /**

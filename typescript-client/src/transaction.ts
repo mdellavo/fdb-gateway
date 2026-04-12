@@ -1,9 +1,14 @@
 import type { ClientReadableStream } from "@grpc/grpc-js";
-import type { FdbGatewayClient as ProtoClient, GetRangePage } from "./generated/fdb_gateway";
+import type {
+  FdbGatewayClient as ProtoClient,
+  GetMappedRangePage,
+  GetRangePage,
+} from "./generated/fdb_gateway";
 import {
   ClearRangeRequest,
   CommitRequest,
   DeleteRequest,
+  GetMappedRangeRequest,
   GetRangeRequest,
   GetRequest,
   Key as ProtoKey,
@@ -14,7 +19,7 @@ import {
   SetRequest,
 } from "./generated/fdb_gateway";
 import { Key, Value, strinc } from "./types";
-import type { TransactionMetrics } from "./types";
+import type { MappedKeyValue, TransactionMetrics } from "./types";
 
 /**
  * A handle to a server-side FDB transaction.
@@ -591,6 +596,106 @@ export class Transaction {
 
         return {
           async next(): Promise<IteratorResult<[Key, Value]>> {
+            for (;;) {
+              if (buffer.length > 0) {
+                return { value: buffer.shift()!, done: false };
+              }
+              if (error) throw error;
+              if (done) return { value: undefined as never, done: true };
+              await new Promise<void>((r) => {
+                notify = r;
+              });
+            }
+          },
+        };
+      },
+    };
+  }
+
+  /**
+   * Scan a primary range and, for each matched key, apply `mapper` to fetch a
+   * secondary range — all in a single FDB server-side round-trip.
+   *
+   * The mapper is an opaque FDB-tuple-encoded `Buffer` using `{K[N]}` and
+   * `{...}` placeholder syntax. Build it with the `tuple` module:
+   * ```ts
+   * import { packTuple } from "./tuple";
+   * const mapper = Buffer.from(packTuple(["data", ns, "{K[2]}", "{...}"]));
+   * ```
+   *
+   * @param low    - Start of the primary range (inclusive, prefix-relative).
+   * @param high   - End of the primary range (exclusive, prefix-relative).
+   * @param mapper - FDB-tuple-encoded mapper bytes.
+   * @param opts   - Same options as {@link getRange}.
+   */
+  getMappedRange(
+    low: Key,
+    high: Key,
+    mapper: Buffer,
+    opts: { limit?: number; descending?: boolean; pageSize?: number; snapshot?: boolean } = {},
+  ): AsyncIterable<MappedKeyValue> {
+    const checkErr = this.check();
+    if (checkErr) {
+      const e = checkErr;
+      return { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(e) }) };
+    }
+    const stub = this.stub;
+    const id = this.id;
+    const pfx = this.prefix;
+    const fullKey = (k: Key): Key => (pfx ? new Key(Buffer.concat([pfx, k.packed])) : k);
+    const stripKey = (k: Key): Key => (pfx ? new Key(k.packed.subarray(pfx.length)) : k);
+
+    return {
+      [Symbol.asyncIterator](): AsyncIterator<MappedKeyValue> {
+        const stream: ClientReadableStream<GetMappedRangePage> = stub.getMappedRange(
+          GetMappedRangeRequest.create({
+            transactionId: id,
+            low: ProtoKey.create({ packed: fullKey(low).packed }),
+            high: ProtoKey.create({ packed: fullKey(high).packed }),
+            mapper,
+            limit: opts.limit ?? 0,
+            descending: opts.descending ?? false,
+            pageSize: opts.pageSize ?? 0,
+            snapshot: opts.snapshot ?? false,
+          }),
+        );
+
+        const buffer: MappedKeyValue[] = [];
+        let done = false;
+        let error: Error | null = null;
+        let notify: (() => void) | null = null;
+
+        const wake = (): void => {
+          notify?.();
+          notify = null;
+        };
+
+        stream.on("data", (page: GetMappedRangePage) => {
+          for (const mkv of page.results) {
+            buffer.push({
+              key: stripKey(new Key(mkv.key?.packed ?? Buffer.alloc(0))),
+              value: new Value(mkv.value),
+              beginRange: stripKey(new Key(mkv.beginRange?.packed ?? Buffer.alloc(0))),
+              endRange: stripKey(new Key(mkv.endRange?.packed ?? Buffer.alloc(0))),
+              mapped: mkv.mapped.map((kv) => [
+                stripKey(new Key(kv.key?.packed ?? Buffer.alloc(0))),
+                new Value(kv.value),
+              ]),
+            });
+          }
+          wake();
+        });
+        stream.on("end", () => {
+          done = true;
+          wake();
+        });
+        stream.on("error", (err: Error) => {
+          error = err;
+          wake();
+        });
+
+        return {
+          async next(): Promise<IteratorResult<MappedKeyValue>> {
             for (;;) {
               if (buffer.length > 0) {
                 return { value: buffer.shift()!, done: false };

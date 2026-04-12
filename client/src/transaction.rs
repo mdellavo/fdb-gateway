@@ -4,7 +4,7 @@ use tokio::runtime::Runtime;
 
 use crate::async_transaction::AsyncTransaction;
 use crate::error::Result;
-use crate::types::{Key, RangeOptions, TransactionMetrics, Value};
+use crate::types::{Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};
 
 /// A synchronous handle to a server-side FDB transaction.
 ///
@@ -280,6 +280,30 @@ impl Transaction {
         let inner = self.inner.as_mut().expect("transaction already consumed");
         self.rt.block_on(async {
             let stream = inner.get_range(low, high, opts).await?;
+            futures::pin_mut!(stream);
+            let mut out = Vec::new();
+            while let Some(item) = stream.next().await {
+                out.push(item?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Synchronous wrapper around [`AsyncTransaction::get_mapped_range`].
+    ///
+    /// Collects all [`MappedKeyValue`] entries into a `Vec` before returning.
+    pub fn get_mapped_range(
+        &mut self,
+        low: Key,
+        high: Key,
+        mapper: impl Into<bytes::Bytes>,
+        opts: RangeOptions,
+    ) -> Result<Vec<MappedKeyValue>> {
+        use futures::StreamExt;
+        let mapper = mapper.into();
+        let inner = self.inner.as_mut().expect("transaction already consumed");
+        self.rt.block_on(async {
+            let stream = inner.get_mapped_range(low, high, mapper, opts).await?;
             futures::pin_mut!(stream);
             let mut out = Vec::new();
             while let Some(item) = stream.next().await {

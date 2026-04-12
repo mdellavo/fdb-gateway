@@ -9,10 +9,18 @@ use futures::{Stream, TryStreamExt};
 use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
-    self, ClearRangeRequest, CommitRequest, DeleteRequest, GetRangeRequest, GetRequest, KeyValue,
-    MutateRequest, MutationType as ProtoMutationType, RollbackRequest, SetRequest,
+    self, ClearRangeRequest, CommitRequest, DeleteRequest, GetMappedRangeRequest, GetRangeRequest,
+    GetRequest, KeyValue, MutateRequest, MutationType as ProtoMutationType, RollbackRequest,
+    SetRequest,
 };
-use crate::types::{strinc, Key, RangeOptions, TransactionMetrics, Value};
+use crate::types::{strinc, Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};
+
+/// Lazy stream of [`MappedKeyValue`] entries returned by [`AsyncTransaction::get_mapped_range`].
+///
+/// Drive it with [`futures::StreamExt::next`] or
+/// `while let Some(item) = stream.next().await`.
+pub type MappedKeyValueStream =
+    Pin<Box<dyn Stream<Item = Result<MappedKeyValue>> + Send + 'static>>;
 
 /// Lazy stream of `(Key, Value)` pairs returned by [`AsyncTransaction::get_range`].
 ///
@@ -523,6 +531,86 @@ impl AsyncTransaction {
                 .try_flatten(),
         );
 
+        Ok(flat)
+    }
+
+    /// Scan a primary range and, for each matched key, apply `mapper` to fetch a
+    /// secondary range — all in a single FDB server-side round-trip.
+    ///
+    /// The mapper is an opaque FDB tuple-encoded byte string using the
+    /// `{K[N]}` and `{...}` placeholder syntax.  Construct it with
+    /// [`crate::tuple::pack`].
+    ///
+    /// Both `low` and `high` receive the keyspace prefix before being sent to
+    /// the gateway.  All returned keys (primary, range bounds, and secondary)
+    /// have the prefix stripped.
+    pub async fn get_mapped_range(
+        &mut self,
+        low: Key,
+        high: Key,
+        mapper: impl Into<Bytes>,
+        opts: RangeOptions,
+    ) -> Result<MappedKeyValueStream> {
+        let low_bytes = self.prefixed(&low).0.to_vec();
+        let high_bytes = self.prefixed(&high).0.to_vec();
+        let mapper_bytes = mapper.into().to_vec();
+
+        let streaming = self
+            .stub
+            .get_mapped_range(GetMappedRangeRequest {
+                transaction_id: self.id.clone(),
+                low: Some(proto::Key { packed: low_bytes }),
+                high: Some(proto::Key { packed: high_bytes }),
+                mapper: mapper_bytes,
+                limit: opts.limit,
+                descending: opts.descending,
+                page_size: opts.page_size,
+                snapshot: opts.snapshot,
+            })
+            .await?
+            .into_inner();
+
+        let prefix = self.prefix.clone();
+
+        let flat: MappedKeyValueStream = Box::pin(
+            streaming
+                .map_err(crate::error::Error::Status)
+                .map_ok(move |page| {
+                    let prefix = prefix.clone();
+                    futures::stream::iter(page.results.into_iter().map(move |mkv| {
+                        let prefix = prefix.clone();
+                        let strip = |raw_bytes: Vec<u8>| -> Key {
+                            let raw = Key(Bytes::from(raw_bytes));
+                            match &prefix {
+                                None => raw,
+                                Some(p) => Key(raw.0.slice(p.len()..)),
+                            }
+                        };
+                        let key = strip(mkv.key.map(|k| k.packed).unwrap_or_default());
+                        let value = Value(Bytes::from(mkv.value));
+                        let begin_range =
+                            strip(mkv.begin_range.map(|k| k.packed).unwrap_or_default());
+                        let end_range = strip(mkv.end_range.map(|k| k.packed).unwrap_or_default());
+                        let mapped = mkv
+                            .mapped
+                            .into_iter()
+                            .map(|kv| {
+                                let k = strip(kv.key.map(|k| k.packed).unwrap_or_default());
+                                let v = Value(Bytes::from(kv.value));
+                                (k, v)
+                            })
+                            .collect();
+                        Ok::<_, crate::error::Error>(MappedKeyValue {
+                            key,
+                            value,
+                            begin_range,
+                            end_range,
+                            mapped,
+                        })
+                    }))
+                })
+                .try_flatten(),
+        );
         Ok(flat)
     }
 

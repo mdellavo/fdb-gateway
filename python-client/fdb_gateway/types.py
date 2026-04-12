@@ -49,6 +49,26 @@ def _strinc(key: bytes) -> bytes:
     return bytes(buf[: i + 1])
 
 
+@dataclass
+class MappedKeyValue:
+    """
+    A single entry returned by :meth:`Transaction.get_mapped_range`.
+
+    Attributes:
+        key:         The matched primary key (prefix-stripped).
+        value:       The matched primary value.
+        begin_range: Actual beginning of the secondary range FDB scanned (prefix-stripped).
+        end_range:   Actual end of the secondary range FDB scanned (prefix-stripped).
+        mapped:      Key-value pairs from the secondary range scan (keys prefix-stripped).
+    """
+
+    key: Key
+    value: Value
+    begin_range: bytes
+    end_range: bytes
+    mapped: list[tuple[Key, Value]]
+
+
 class Key(list):
     """
     A list of FDB-tuple-encodable objects (bytes, str, int, float, bool, UUID, None).

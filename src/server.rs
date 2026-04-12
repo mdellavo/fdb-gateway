@@ -17,8 +17,9 @@ use crate::proto::{
     fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
     pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
     BeginTransactionResponse, ClearRangeRequest, CommitRequest, DeleteRequest,
-    ExecutePipelineRequest, ExecutePipelineResponse, GetRangePage, GetRangeRequest, GetRequest,
-    GetResponse, Key, KeyResult, KeyValue, MutateRequest, MutationType as ProtoMutationType,
+    ExecutePipelineRequest, ExecutePipelineResponse, GetMappedRangePage, GetMappedRangeRequest,
+    GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key, KeyResult, KeyValue,
+    MappedKeyValue as ProtoMappedKeyValue, MutateRequest, MutationType as ProtoMutationType,
     PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult, PipelineGetResult,
     RollbackRequest, SetRequest,
 };
@@ -31,6 +32,9 @@ pub type TransactionMap = DashMap<String, TxnMapEntry>;
 
 type GetRangeResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<GetRangePage, Status>> + Send>>;
+
+type GetMappedRangeResponseStream =
+    Pin<Box<dyn futures::Stream<Item = Result<GetMappedRangePage, Status>> + Send>>;
 
 /// Returns the first two bytes of a FDB tuple-packed key as a lowercase hex
 /// string (e.g. `"0248"`), used as the `bucket` label on
@@ -646,6 +650,180 @@ impl FdbGateway for GatewayServer {
                 }
 
                 metrics.record_rpc("get_range", start, ok);
+            }
+            .instrument(span),
+        );
+
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    // ---- Server-streaming get_mapped_range ----
+
+    type GetMappedRangeStream = GetMappedRangeResponseStream;
+
+    async fn get_mapped_range(
+        &self,
+        request: Request<GetMappedRangeRequest>,
+    ) -> Result<Response<Self::GetMappedRangeStream>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+
+        let span = tracing::info_span!(
+            "fdb.get_mapped_range",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "GetMappedRange",
+            "db.system" = "foundationdb",
+            "db.operation" = "get_mapped_range",
+            transaction_id = %req.transaction_id,
+            descending = req.descending,
+        );
+        span.set_parent(parent);
+
+        let entry = self
+            .get_entry(&req.transaction_id)
+            .inspect_err(|_| self.metrics.record_rpc("get_mapped_range", start, false))?;
+
+        let low = req
+            .low
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("missing low key"))
+            .inspect_err(|_| self.metrics.record_rpc("get_mapped_range", start, false))?
+            .packed
+            .clone();
+        let high = req
+            .high
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("missing high key"))
+            .inspect_err(|_| self.metrics.record_rpc("get_mapped_range", start, false))?
+            .packed
+            .clone();
+
+        let mapper = req.mapper.clone();
+        let page_size = if req.page_size > 0 {
+            req.page_size as usize
+        } else {
+            1000
+        };
+        let total_limit = if req.limit > 0 {
+            Some(req.limit as usize)
+        } else {
+            None
+        };
+        let descending = req.descending;
+        let snapshot = req.snapshot;
+        let metrics = Arc::clone(&self.metrics);
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetMappedRangePage, Status>>(4);
+
+        tokio::spawn(
+            async move {
+                let mut total_fetched: usize = 0;
+                let mut ok = true;
+                let mut current_low = low;
+                let mut current_high = high;
+
+                loop {
+                    let fetch_limit = match total_limit {
+                        Some(limit) => {
+                            let remaining = limit.saturating_sub(total_fetched);
+                            if remaining == 0 {
+                                break;
+                            }
+                            remaining.min(page_size)
+                        }
+                        None => page_size,
+                    };
+
+                    let mkvs = {
+                        let guard = entry.lock().await;
+                        let trx = match guard.as_ref() {
+                            Some(t) => t,
+                            None => {
+                                let _ = tx
+                                    .send(Err(Status::failed_precondition("transaction consumed")))
+                                    .await;
+                                ok = false;
+                                break;
+                            }
+                        };
+
+                        let opt = RangeOption {
+                            limit: Some(fetch_limit),
+                            reverse: descending,
+                            mode: StreamingMode::WantAll,
+                            ..RangeOption::from((current_low.as_slice(), current_high.as_slice()))
+                        };
+
+                        match trx.get_mapped_range(&opt, &mapper, 1, snapshot).await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                metrics
+                                    .fdb_errors
+                                    .with_label_values(&["get_mapped_range"])
+                                    .inc();
+                                let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                                ok = false;
+                                break;
+                            }
+                        }
+                    };
+
+                    if mkvs.is_empty() {
+                        break;
+                    }
+
+                    total_fetched += mkvs.len();
+                    let last_key = mkvs.last().unwrap().parent_key().to_vec();
+
+                    if descending {
+                        current_high = last_key;
+                    } else {
+                        let mut next_low = last_key;
+                        next_low.push(0x00);
+                        current_low = next_low;
+                    }
+
+                    let results: Vec<ProtoMappedKeyValue> = mkvs
+                        .iter()
+                        .map(|mkv| ProtoMappedKeyValue {
+                            key: Some(Key {
+                                packed: mkv.parent_key().to_vec(),
+                            }),
+                            value: mkv.parent_value().to_vec(),
+                            begin_range: Some(Key {
+                                packed: mkv.begin_range().to_vec(),
+                            }),
+                            end_range: Some(Key {
+                                packed: mkv.end_range().to_vec(),
+                            }),
+                            mapped: mkv
+                                .key_values()
+                                .iter()
+                                .map(|kv| KeyValue {
+                                    key: Some(Key {
+                                        packed: kv.key().to_vec(),
+                                    }),
+                                    value: kv.value().to_vec(),
+                                })
+                                .collect(),
+                        })
+                        .collect();
+
+                    metrics.range_results.inc_by(results.len() as f64);
+                    metrics.range_pages.inc();
+
+                    if tx.send(Ok(GetMappedRangePage { results })).await.is_err() {
+                        break;
+                    }
+
+                    if mkvs.len() < fetch_limit {
+                        break;
+                    }
+                }
+
+                metrics.record_rpc("get_mapped_range", start, ok);
             }
             .instrument(span),
         );

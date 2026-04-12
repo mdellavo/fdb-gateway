@@ -14,8 +14,8 @@ use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
 use fdb_gateway_client::{
-    AsyncFdbGatewayClient, FdbGatewayClient, Key, PipelineResult, RangeOptions, TransactionMetrics,
-    Value,
+    AsyncFdbGatewayClient, FdbGatewayClient, Key, MappedKeyValue, PipelineResult, RangeOptions,
+    TransactionMetrics, Value,
 };
 use futures::StreamExt;
 use prometheus::Registry;
@@ -1274,6 +1274,159 @@ async fn sync_add_counter() {
         let raw = vals[0].as_ref().unwrap();
         let n = i64::from_le_bytes(raw.0.as_ref().try_into().unwrap());
         assert_eq!(n, 5);
+    })
+    .await
+    .unwrap();
+}
+
+// ── GetMappedRange ────────────────────────────────────────────────────────────
+//
+// Layout mirrors the foundationdb-rs crate tests:
+//   index keys: ("index", <ns>, <pk>)  → b""      (primary range)
+//   data  keys: ("data",  <pk>, "v")   → b"val<pk>" (secondary, fetched by mapper)
+//
+// Mapper: pack(&("data", "{K[2]}", "{...}"))
+//   For each index key ("index", ns, pk), K[2] = pk.
+//   FDB scans the range ("data", pk, ...) which contains ("data", pk, "v").
+//
+// This is the same 3-element mapper format as the foundationdb-rs crate tests.
+// We use a ns UUID in the INDEX keys to prevent cross-test collisions; the DATA
+// keys also include ns as K[1] in the mapper to make the secondary range unique.
+//
+// Wait — actually we separate the namespacing:
+//   The DATA key is ("data", ns, pk, "v") so we use a 4-element mapper:
+//     pack(&("data", ns, "{K[2]}", "{...}"))
+//
+// This mirrors the approach where the namespace is a literal in the mapper,
+// and {K[2]} is substituted with the integer pk.
+
+fn build_mapped_range_data(ns: &str) -> (Vec<(Key, Value)>, Vec<(Key, Value)>) {
+    let mut data = Vec::new();
+    let mut index = Vec::new();
+    for pk in 0i32..5 {
+        // Data has a sub-key "v" so the secondary range "("data", ns, pk, ...)" is non-empty
+        data.push((
+            Key::from_tuple(("data", ns, pk, "v")),
+            Value::from(format!("val{pk}").as_str()),
+        ));
+        index.push((
+            Key::from_tuple(("index", ns, pk)),
+            Value::from(b"".as_slice()),
+        ));
+    }
+    (data, index)
+}
+
+fn make_mapper(ns: &str) -> bytes::Bytes {
+    // Use foundationdb's own tuple::pack (same format FDB expects in get_mapped_range).
+    // Mapper: ("data", ns, "{K[2]}", "{...}")
+    //   {K[2]} = element at index 2 of the PRIMARY (index) key = pk (i32)
+    //   {…}    = scan all keys under ("data", ns, pk)
+    // Data keys ("data", ns, pk, "v") start with prefix ("data", ns, pk). ✓
+    bytes::Bytes::from(foundationdb::tuple::pack(&("data", ns, "{K[2]}", "{...}")))
+}
+
+fn check_mapped_results(results: &[MappedKeyValue], _ns: &str) {
+    assert_eq!(results.len(), 5, "expected 5 mapped entries");
+    let mut seen: Vec<i32> = results
+        .iter()
+        .map(|mkv| {
+            // primary key = ("index", ns, pk)
+            let (_, _, pk): (String, String, i32) = mkv.key.unpack_tuple().unwrap();
+            // each mapped entry should contain the data row ("data", ns, pk, "v")
+            assert_eq!(
+                mkv.mapped.len(),
+                1,
+                "expected one secondary row per primary"
+            );
+            let (dk, dv) = &mkv.mapped[0];
+            let (_, _, dpk, _field): (String, String, i32, String) = dk.unpack_tuple().unwrap();
+            assert_eq!(dpk, pk, "secondary key pk mismatch");
+            assert_eq!(dv.as_bytes(), format!("val{pk}").as_bytes());
+            pk
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(seen, vec![0, 1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn async_get_mapped_range_basic() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let (data, index) = build_mapped_range_data(&ns);
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&data).await.unwrap();
+    tr.set(&index).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mapper = make_mapper(&ns);
+    // Range over all index keys for this ns
+    let low = Key::from_tuple(("index", ns.as_str()));
+    let high = {
+        let mut packed = low.as_bytes().to_vec();
+        let mut i = packed.len();
+        while i > 0 && packed[i - 1] == 0xFF {
+            i -= 1;
+        }
+        packed[i - 1] += 1;
+        packed.truncate(i);
+        Key(bytes::Bytes::from(packed))
+    };
+
+    let mut tr = client.begin().await.unwrap();
+    let stream = tr
+        .get_mapped_range(low, high, mapper, RangeOptions::default())
+        .await
+        .unwrap();
+    futures::pin_mut!(stream);
+    let mut results = Vec::new();
+    while let Some(item) = stream.next().await {
+        results.push(item.unwrap());
+    }
+    tr.commit().await.unwrap();
+
+    check_mapped_results(&results, &ns);
+}
+
+#[tokio::test]
+async fn sync_get_mapped_range() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+        let ns = Uuid::new_v4().to_string();
+        let (data, index) = build_mapped_range_data(&ns);
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&data).unwrap();
+        tr.set(&index).unwrap();
+        tr.commit().unwrap();
+
+        let mapper = make_mapper(&ns);
+        let low = Key::from_tuple(("index", ns.as_str()));
+        let high = {
+            let mut packed = low.as_bytes().to_vec();
+            let mut i = packed.len();
+            while i > 0 && packed[i - 1] == 0xFF {
+                i -= 1;
+            }
+            packed[i - 1] += 1;
+            packed.truncate(i);
+            Key(bytes::Bytes::from(packed))
+        };
+
+        let mut tr = client.begin().unwrap();
+        let results = tr
+            .get_mapped_range(low, high, mapper, RangeOptions::default())
+            .unwrap();
+        tr.commit().unwrap();
+
+        check_mapped_results(&results, &ns);
     })
     .await
     .unwrap();

@@ -256,9 +256,10 @@ mod proto {
 }
 
 pub use async_client::AsyncFdbGatewayClient;
+pub use async_transaction::MappedKeyValueStream;
 pub use async_transaction::{AsyncTransaction, KeyValueStream};
 pub use client::{FdbGatewayClient, SyncPipelineBuilder};
 pub use error::{Error, Result};
 pub use pipeline::{PipelineBuilder, PipelineResult};
 pub use transaction::Transaction;
-pub use types::{Key, RangeOptions, TransactionMetrics, Value};
+pub use types::{Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};

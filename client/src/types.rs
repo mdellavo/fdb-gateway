@@ -155,6 +155,24 @@ macro_rules! impl_from {
 impl_from!(Key);
 impl_from!(Value);
 
+/// A single entry returned by [`AsyncTransaction::get_mapped_range`].
+///
+/// Contains the primary key/value matched by the primary range scan, the actual
+/// secondary range FDB resolved, and all key-value pairs from the secondary scan.
+#[derive(Debug, Clone)]
+pub struct MappedKeyValue {
+    /// The matched primary key (prefix-stripped).
+    pub key: Key,
+    /// The matched primary value.
+    pub value: Value,
+    /// Actual beginning of the secondary range FDB scanned (prefix-stripped).
+    pub begin_range: Key,
+    /// Actual end of the secondary range FDB scanned (prefix-stripped).
+    pub end_range: Key,
+    /// Key-value pairs from the secondary range scan (keys prefix-stripped).
+    pub mapped: Vec<(Key, Value)>,
+}
+
 /// Per-transaction counters returned by [`AsyncTransaction::commit`] and
 /// [`Transaction::commit`].
 ///

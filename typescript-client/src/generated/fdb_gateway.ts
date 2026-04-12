@@ -227,6 +227,49 @@ export interface GetRangePage {
   results: KeyValue[];
 }
 
+export interface GetMappedRangeRequest {
+  transactionId: string;
+  low?: Key | undefined;
+  high?:
+    | Key
+    | undefined;
+  /** FDB mapper bytes; passed opaque to fdb_transaction_get_mapped_range */
+  mapper: Buffer;
+  /** max total primary results, 0 = no limit */
+  limit: number;
+  descending: boolean;
+  /** primary results per page, 0 = server default (1000) */
+  pageSize: number;
+  snapshot: boolean;
+}
+
+/**
+ * A single entry returned by GetMappedRange: the primary key/value plus the
+ * secondary range that the mapper resolved to and its key-value pairs.
+ */
+export interface MappedKeyValue {
+  /** primary key */
+  key?:
+    | Key
+    | undefined;
+  /** primary value */
+  value: Buffer;
+  /** actual begin of the secondary range FDB scanned */
+  beginRange?:
+    | Key
+    | undefined;
+  /** actual end of the secondary range */
+  endRange?:
+    | Key
+    | undefined;
+  /** key-value pairs from the secondary scan */
+  mapped: KeyValue[];
+}
+
+export interface GetMappedRangePage {
+  results: MappedKeyValue[];
+}
+
 export interface MutateRequest {
   transactionId: string;
   mutationType: MutationType;
@@ -1537,6 +1580,393 @@ export const GetRangePage: MessageFns<GetRangePage> = {
   fromPartial<I extends Exact<DeepPartial<GetRangePage>, I>>(object: I): GetRangePage {
     const message = createBaseGetRangePage();
     message.results = object.results?.map((e) => KeyValue.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGetMappedRangeRequest(): GetMappedRangeRequest {
+  return {
+    transactionId: "",
+    low: undefined,
+    high: undefined,
+    mapper: Buffer.alloc(0),
+    limit: 0,
+    descending: false,
+    pageSize: 0,
+    snapshot: false,
+  };
+}
+
+export const GetMappedRangeRequest: MessageFns<GetMappedRangeRequest> = {
+  encode(message: GetMappedRangeRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.transactionId !== "") {
+      writer.uint32(10).string(message.transactionId);
+    }
+    if (message.low !== undefined) {
+      Key.encode(message.low, writer.uint32(18).fork()).join();
+    }
+    if (message.high !== undefined) {
+      Key.encode(message.high, writer.uint32(26).fork()).join();
+    }
+    if (message.mapper.length !== 0) {
+      writer.uint32(34).bytes(message.mapper);
+    }
+    if (message.limit !== 0) {
+      writer.uint32(40).int32(message.limit);
+    }
+    if (message.descending !== false) {
+      writer.uint32(48).bool(message.descending);
+    }
+    if (message.pageSize !== 0) {
+      writer.uint32(56).int32(message.pageSize);
+    }
+    if (message.snapshot !== false) {
+      writer.uint32(64).bool(message.snapshot);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetMappedRangeRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetMappedRangeRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.transactionId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.low = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.high = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.mapper = Buffer.from(reader.bytes());
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.limit = reader.int32();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.descending = reader.bool();
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.pageSize = reader.int32();
+          continue;
+        }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.snapshot = reader.bool();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetMappedRangeRequest {
+    return {
+      transactionId: isSet(object.transactionId)
+        ? globalThis.String(object.transactionId)
+        : isSet(object.transaction_id)
+        ? globalThis.String(object.transaction_id)
+        : "",
+      low: isSet(object.low) ? Key.fromJSON(object.low) : undefined,
+      high: isSet(object.high) ? Key.fromJSON(object.high) : undefined,
+      mapper: isSet(object.mapper) ? Buffer.from(bytesFromBase64(object.mapper)) : Buffer.alloc(0),
+      limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
+      descending: isSet(object.descending) ? globalThis.Boolean(object.descending) : false,
+      pageSize: isSet(object.pageSize)
+        ? globalThis.Number(object.pageSize)
+        : isSet(object.page_size)
+        ? globalThis.Number(object.page_size)
+        : 0,
+      snapshot: isSet(object.snapshot) ? globalThis.Boolean(object.snapshot) : false,
+    };
+  },
+
+  toJSON(message: GetMappedRangeRequest): unknown {
+    const obj: any = {};
+    if (message.transactionId !== "") {
+      obj.transactionId = message.transactionId;
+    }
+    if (message.low !== undefined) {
+      obj.low = Key.toJSON(message.low);
+    }
+    if (message.high !== undefined) {
+      obj.high = Key.toJSON(message.high);
+    }
+    if (message.mapper.length !== 0) {
+      obj.mapper = base64FromBytes(message.mapper);
+    }
+    if (message.limit !== 0) {
+      obj.limit = Math.round(message.limit);
+    }
+    if (message.descending !== false) {
+      obj.descending = message.descending;
+    }
+    if (message.pageSize !== 0) {
+      obj.pageSize = Math.round(message.pageSize);
+    }
+    if (message.snapshot !== false) {
+      obj.snapshot = message.snapshot;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetMappedRangeRequest>, I>>(base?: I): GetMappedRangeRequest {
+    return GetMappedRangeRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetMappedRangeRequest>, I>>(object: I): GetMappedRangeRequest {
+    const message = createBaseGetMappedRangeRequest();
+    message.transactionId = object.transactionId ?? "";
+    message.low = (object.low !== undefined && object.low !== null) ? Key.fromPartial(object.low) : undefined;
+    message.high = (object.high !== undefined && object.high !== null) ? Key.fromPartial(object.high) : undefined;
+    message.mapper = object.mapper ?? Buffer.alloc(0);
+    message.limit = object.limit ?? 0;
+    message.descending = object.descending ?? false;
+    message.pageSize = object.pageSize ?? 0;
+    message.snapshot = object.snapshot ?? false;
+    return message;
+  },
+};
+
+function createBaseMappedKeyValue(): MappedKeyValue {
+  return { key: undefined, value: Buffer.alloc(0), beginRange: undefined, endRange: undefined, mapped: [] };
+}
+
+export const MappedKeyValue: MessageFns<MappedKeyValue> = {
+  encode(message: MappedKeyValue, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.key !== undefined) {
+      Key.encode(message.key, writer.uint32(10).fork()).join();
+    }
+    if (message.value.length !== 0) {
+      writer.uint32(18).bytes(message.value);
+    }
+    if (message.beginRange !== undefined) {
+      Key.encode(message.beginRange, writer.uint32(26).fork()).join();
+    }
+    if (message.endRange !== undefined) {
+      Key.encode(message.endRange, writer.uint32(34).fork()).join();
+    }
+    for (const v of message.mapped) {
+      KeyValue.encode(v!, writer.uint32(42).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MappedKeyValue {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMappedKeyValue();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.value = Buffer.from(reader.bytes());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.beginRange = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.endRange = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.mapped.push(KeyValue.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): MappedKeyValue {
+    return {
+      key: isSet(object.key) ? Key.fromJSON(object.key) : undefined,
+      value: isSet(object.value) ? Buffer.from(bytesFromBase64(object.value)) : Buffer.alloc(0),
+      beginRange: isSet(object.beginRange)
+        ? Key.fromJSON(object.beginRange)
+        : isSet(object.begin_range)
+        ? Key.fromJSON(object.begin_range)
+        : undefined,
+      endRange: isSet(object.endRange)
+        ? Key.fromJSON(object.endRange)
+        : isSet(object.end_range)
+        ? Key.fromJSON(object.end_range)
+        : undefined,
+      mapped: globalThis.Array.isArray(object?.mapped) ? object.mapped.map((e: any) => KeyValue.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: MappedKeyValue): unknown {
+    const obj: any = {};
+    if (message.key !== undefined) {
+      obj.key = Key.toJSON(message.key);
+    }
+    if (message.value.length !== 0) {
+      obj.value = base64FromBytes(message.value);
+    }
+    if (message.beginRange !== undefined) {
+      obj.beginRange = Key.toJSON(message.beginRange);
+    }
+    if (message.endRange !== undefined) {
+      obj.endRange = Key.toJSON(message.endRange);
+    }
+    if (message.mapped?.length) {
+      obj.mapped = message.mapped.map((e) => KeyValue.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MappedKeyValue>, I>>(base?: I): MappedKeyValue {
+    return MappedKeyValue.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MappedKeyValue>, I>>(object: I): MappedKeyValue {
+    const message = createBaseMappedKeyValue();
+    message.key = (object.key !== undefined && object.key !== null) ? Key.fromPartial(object.key) : undefined;
+    message.value = object.value ?? Buffer.alloc(0);
+    message.beginRange = (object.beginRange !== undefined && object.beginRange !== null)
+      ? Key.fromPartial(object.beginRange)
+      : undefined;
+    message.endRange = (object.endRange !== undefined && object.endRange !== null)
+      ? Key.fromPartial(object.endRange)
+      : undefined;
+    message.mapped = object.mapped?.map((e) => KeyValue.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGetMappedRangePage(): GetMappedRangePage {
+  return { results: [] };
+}
+
+export const GetMappedRangePage: MessageFns<GetMappedRangePage> = {
+  encode(message: GetMappedRangePage, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.results) {
+      MappedKeyValue.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetMappedRangePage {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetMappedRangePage();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.results.push(MappedKeyValue.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetMappedRangePage {
+    return {
+      results: globalThis.Array.isArray(object?.results)
+        ? object.results.map((e: any) => MappedKeyValue.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: GetMappedRangePage): unknown {
+    const obj: any = {};
+    if (message.results?.length) {
+      obj.results = message.results.map((e) => MappedKeyValue.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetMappedRangePage>, I>>(base?: I): GetMappedRangePage {
+    return GetMappedRangePage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetMappedRangePage>, I>>(object: I): GetMappedRangePage {
+    const message = createBaseGetMappedRangePage();
+    message.results = object.results?.map((e) => MappedKeyValue.fromPartial(e)) || [];
     return message;
   },
 };
@@ -2899,6 +3329,17 @@ export const FdbGatewayService = {
     responseSerialize: (value: GetRangePage): Buffer => Buffer.from(GetRangePage.encode(value).finish()),
     responseDeserialize: (value: Buffer): GetRangePage => GetRangePage.decode(value),
   },
+  /** Server-streaming: pages of MappedKeyValue until range exhausted or limit reached. */
+  getMappedRange: {
+    path: "/fdb_gateway.v1.FdbGateway/GetMappedRange" as const,
+    requestStream: false as const,
+    responseStream: true as const,
+    requestSerialize: (value: GetMappedRangeRequest): Buffer =>
+      Buffer.from(GetMappedRangeRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): GetMappedRangeRequest => GetMappedRangeRequest.decode(value),
+    responseSerialize: (value: GetMappedRangePage): Buffer => Buffer.from(GetMappedRangePage.encode(value).finish()),
+    responseDeserialize: (value: Buffer): GetMappedRangePage => GetMappedRangePage.decode(value),
+  },
   /** Execute multiple commands in one transaction with a single round-trip. */
   executePipeline: {
     path: "/fdb_gateway.v1.FdbGateway/ExecutePipeline" as const,
@@ -2925,6 +3366,8 @@ export interface FdbGatewayServer extends UntypedServiceImplementation {
   mutate: handleUnaryCall<MutateRequest, Empty>;
   /** Server-streaming: sends pages until range is exhausted or limit reached. */
   getRange: handleServerStreamingCall<GetRangeRequest, GetRangePage>;
+  /** Server-streaming: pages of MappedKeyValue until range exhausted or limit reached. */
+  getMappedRange: handleServerStreamingCall<GetMappedRangeRequest, GetMappedRangePage>;
   /** Execute multiple commands in one transaction with a single round-trip. */
   executePipeline: handleUnaryCall<ExecutePipelineRequest, ExecutePipelineResponse>;
 }
@@ -3051,6 +3494,16 @@ export interface FdbGatewayClient extends Client {
     metadata?: Metadata,
     options?: Partial<CallOptions>,
   ): ClientReadableStream<GetRangePage>;
+  /** Server-streaming: pages of MappedKeyValue until range exhausted or limit reached. */
+  getMappedRange(
+    request: GetMappedRangeRequest,
+    options?: Partial<CallOptions>,
+  ): ClientReadableStream<GetMappedRangePage>;
+  getMappedRange(
+    request: GetMappedRangeRequest,
+    metadata?: Metadata,
+    options?: Partial<CallOptions>,
+  ): ClientReadableStream<GetMappedRangePage>;
   /** Execute multiple commands in one transaction with a single round-trip. */
   executePipeline(
     request: ExecutePipelineRequest,

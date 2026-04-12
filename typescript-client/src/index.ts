@@ -13,5 +13,5 @@ export type {
   PipelineSetResult,
 } from "./pipeline";
 export { Key, Value } from "./types";
-export type { TupleItem, TransactionMetrics } from "./types";
+export type { MappedKeyValue, TupleItem, TransactionMetrics } from "./types";
 export { packTuple, unpackTuple } from "./tuple";

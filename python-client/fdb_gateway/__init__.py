@@ -7,12 +7,13 @@ from .pipeline import (
     PipelineGetResult,
     PipelineResult,
 )
-from .types import Key, Value
+from .types import Key, MappedKeyValue, Value
 
 __all__ = [
     "FdbGatewayClient",
     "AsyncFdbGatewayClient",
     "Key",
+    "MappedKeyValue",
     "Value",
     "Pipeline",
     "AsyncPipeline",

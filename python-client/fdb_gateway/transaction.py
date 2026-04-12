@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
-from .types import Key, TransactionMetrics, Value, _strinc
+from .types import Key, MappedKeyValue, TransactionMetrics, Value, _strinc
 
 
 class Transaction:
@@ -339,6 +339,63 @@ class Transaction:
             for kv in page.results:
                 self._range_results += 1
                 yield self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value)
+
+    def get_mapped_range(
+        self,
+        low: Key,
+        high: Key,
+        mapper: bytes,
+        limit: int = 0,
+        descending: bool = False,
+        page_size: int = 1000,
+        *,
+        snapshot: bool = False,
+    ) -> Iterator[MappedKeyValue]:
+        """Scan a primary range and, for each matched key, apply *mapper* to fetch a secondary
+        range.
+
+        This is a generator that yields :class:`MappedKeyValue` instances.
+
+        Args:
+            low:        Start key (inclusive).
+            high:       End key (exclusive).
+            mapper:     FDB-tuple-encoded mapper bytes using ``{K[N]}`` / ``{...}`` placeholders.
+            limit:      Maximum total primary results (0 = no limit).
+            descending: If True, iterate from high to low.
+            page_size:  Server-side page size hint (0 = server default 1000).
+            snapshot:   When True, skip read-conflict tracking.
+        """
+        self._check()
+        stream = self._stub.GetMappedRange(
+            pb2.GetMappedRangeRequest(
+                transaction_id=self._id,
+                low=pb2.Key(packed=self._full_key(low).pack()),
+                high=pb2.Key(packed=self._full_key(high).pack()),
+                mapper=mapper,
+                limit=limit,
+                descending=descending,
+                page_size=page_size,
+                snapshot=snapshot,
+            )
+        )
+        pfx_len = len(self._prefix.pack()) if self._prefix is not None else 0
+        for page in stream:
+            for mkv in page.results:
+                key = self._strip_prefix(Key.unpack(mkv.key.packed))
+                value = Value(mkv.value)
+                begin_range = mkv.begin_range.packed[pfx_len:]
+                end_range = mkv.end_range.packed[pfx_len:]
+                mapped = [
+                    (self._strip_prefix(Key.unpack(kv.key.packed)), Value(kv.value))
+                    for kv in mkv.mapped
+                ]
+                yield MappedKeyValue(
+                    key=key,
+                    value=value,
+                    begin_range=begin_range,
+                    end_range=end_range,
+                    mapped=mapped,
+                )
 
     # ---- Lifecycle ----
 
