@@ -117,6 +117,77 @@ class AsyncTransaction:
         )
         self._keys_deleted += len(keys)
 
+    # ── Atomic mutations ──────────────────────────────────────────────────────
+
+    async def _mutate(self, mutation_type: int, key: Key, param: bytes) -> None:
+        self._check()
+        await self._stub.Mutate(
+            pb2.MutateRequest(
+                transaction_id=self._id,
+                mutation_type=mutation_type,
+                key=pb2.Key(packed=self._full_key(key).pack()),
+                param=param,
+            )
+        )
+
+    async def add(self, key: Key, delta: int) -> None:
+        """Atomically add *delta* to the 8-byte little-endian integer at *key*."""
+        await self._mutate(1, key, delta.to_bytes(8, "little", signed=True))
+
+    async def bit_and(self, key: Key, mask: bytes | Value) -> None:
+        """Atomically bitwise-AND the value at *key* with *mask*."""
+        await self._mutate(2, key, mask.value if isinstance(mask, Value) else bytes(mask))
+
+    async def bit_or(self, key: Key, operand: bytes | Value) -> None:
+        """Atomically bitwise-OR the value at *key* with *operand*."""
+        await self._mutate(3, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    async def bit_xor(self, key: Key, operand: bytes | Value) -> None:
+        """Atomically bitwise-XOR the value at *key* with *operand*."""
+        await self._mutate(4, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    async def append_if_fits(self, key: Key, suffix: bytes | Value) -> None:
+        """Atomically append *suffix* to the value at *key* if it fits."""
+        await self._mutate(5, key, suffix.value if isinstance(suffix, Value) else bytes(suffix))
+
+    async def atomic_max(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the lex max of its value and *candidate*."""
+        await self._mutate(
+            6, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    async def atomic_min(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the lex min of its value and *candidate*."""
+        await self._mutate(
+            7, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    async def set_versionstamped_key(self, key: Key, value: bytes | Value) -> None:
+        """Set *key* (containing a versionstamp placeholder) to *value*."""
+        await self._mutate(8, key, value.value if isinstance(value, Value) else bytes(value))
+
+    async def set_versionstamped_value(self, key: Key, value: bytes | Value) -> None:
+        """Set *key* to *value* (which contains a versionstamp placeholder)."""
+        await self._mutate(9, key, value.value if isinstance(value, Value) else bytes(value))
+
+    async def byte_max(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the byte-wise max of its value and *candidate*."""
+        await self._mutate(
+            11, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    async def byte_min(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the byte-wise min of its value and *candidate*."""
+        await self._mutate(
+            10, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    async def compare_and_clear(self, key: Key, expected: bytes | Value) -> None:
+        """Clear *key* if its current value equals *expected*; otherwise no-op."""
+        await self._mutate(
+            12, key, expected.value if isinstance(expected, Value) else bytes(expected)
+        )
+
     async def clear_range(self, low: Key, high: Key) -> None:
         """Atomically delete all keys in ``[low, high)``."""
         self._check()

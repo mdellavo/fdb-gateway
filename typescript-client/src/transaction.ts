@@ -8,6 +8,8 @@ import {
   GetRequest,
   Key as ProtoKey,
   KeyValue,
+  MutateRequest,
+  MutationType as ProtoMutationType,
   RollbackRequest,
   SetRequest,
 } from "./generated/fdb_gateway";
@@ -248,6 +250,153 @@ export class Transaction {
         },
       );
     });
+  }
+
+  // ── Atomic mutations ────────────────────────────────────────────────────────
+
+  private mutateRaw(op: ProtoMutationType, key: Key, param: Buffer): Promise<void> {
+    const err = this.check();
+    if (err) return Promise.reject(err);
+    return new Promise((resolve, reject) => {
+      this.stub.mutate(
+        MutateRequest.create({
+          transactionId: this.id,
+          mutationType: op,
+          key: ProtoKey.create({ packed: this.prefixed(key).packed }),
+          param,
+        }),
+        (err) => {
+          if (err) return reject(err);
+          resolve();
+        },
+      );
+    });
+  }
+
+  /**
+   * Atomically add `delta` to the 8-byte little-endian integer stored at `key`.
+   *
+   * If `key` does not exist it is treated as zero. Use a negative delta to
+   * decrement.
+   */
+  add(key: Key, delta: bigint): Promise<void> {
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64LE(delta);
+    return this.mutateRaw(ProtoMutationType.ADD, key, buf);
+  }
+
+  /** Atomically bitwise-AND the value at `key` with `mask`. */
+  bitAnd(key: Key, mask: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_AND,
+      key,
+      mask instanceof Value ? mask.bytes : mask,
+    );
+  }
+
+  /** Atomically bitwise-OR the value at `key` with `operand`. */
+  bitOr(key: Key, operand: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_OR,
+      key,
+      operand instanceof Value ? operand.bytes : operand,
+    );
+  }
+
+  /** Atomically bitwise-XOR the value at `key` with `operand`. */
+  bitXor(key: Key, operand: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_XOR,
+      key,
+      operand instanceof Value ? operand.bytes : operand,
+    );
+  }
+
+  /** Atomically append `suffix` to the value at `key` if the result fits. */
+  appendIfFits(key: Key, suffix: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.APPEND_IF_FITS,
+      key,
+      suffix instanceof Value ? suffix.bytes : suffix,
+    );
+  }
+
+  /** Atomically set `key` to the lexicographic max of its value and `candidate`. */
+  atomicMax(key: Key, candidate: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.MAX,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Atomically set `key` to the lexicographic min of its value and `candidate`. */
+  atomicMin(key: Key, candidate: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.MIN,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Atomically set `key` to the byte-wise max of its value and `candidate`. */
+  byteMax(key: Key, candidate: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.BYTE_MAX,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Atomically set `key` to the byte-wise min of its value and `candidate`. */
+  byteMin(key: Key, candidate: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.BYTE_MIN,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /**
+   * Atomically clear `key` if its current value equals `expected`.
+   *
+   * If the values do not match, the key is left unchanged.
+   */
+  compareAndClear(key: Key, expected: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.COMPARE_AND_CLEAR,
+      key,
+      expected instanceof Value ? expected.bytes : expected,
+    );
+  }
+
+  /**
+   * Set `key` (which contains a 10-byte versionstamp placeholder) to `value`.
+   *
+   * The key must contain 10 zero bytes as a placeholder, followed by a 4-byte
+   * little-endian integer indicating the offset of the placeholder within the
+   * key. FDB fills in the actual versionstamp at commit time.
+   */
+  setVersionstampedKey(key: Key, value: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.SET_VERSIONSTAMPED_KEY,
+      key,
+      value instanceof Value ? value.bytes : value,
+    );
+  }
+
+  /**
+   * Set `key` to `value` (which contains a 10-byte versionstamp placeholder).
+   *
+   * The value must contain 10 zero bytes as a placeholder, followed by a 4-byte
+   * little-endian integer indicating the offset.
+   */
+  setVersionstampedValue(key: Key, value: Buffer | Value): Promise<void> {
+    return this.mutateRaw(
+      ProtoMutationType.SET_VERSIONSTAMPED_VALUE,
+      key,
+      value instanceof Value ? value.bytes : value,
+    );
   }
 
   /**

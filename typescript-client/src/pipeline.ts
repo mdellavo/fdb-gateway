@@ -4,12 +4,14 @@ import {
   ExecutePipelineRequest,
   Key as ProtoKey,
   KeyValue,
+  MutationType as ProtoMutationType,
   PipelineCommand,
   PipelineClearRangeCommand,
   PipelineCommitCommand,
   PipelineDeleteCommand,
   PipelineGetCommand,
   PipelineGetRangeCommand,
+  PipelineMutateCommand,
   PipelineSetCommand,
 } from "./generated/fdb_gateway";
 import { Key, Value, strinc } from "./types";
@@ -44,6 +46,11 @@ export interface PipelineClearRangeResult {
   readonly kind: "clearRange";
 }
 
+/** Result of any atomic mutation command (no payload). */
+export interface PipelineMutateResult {
+  readonly kind: "mutate";
+}
+
 /** Result of a `commit` command (explicit or implicit). */
 export interface PipelineCommitResult {
   readonly kind: "commit";
@@ -56,6 +63,7 @@ export type PipelineResult =
   | PipelineSetResult
   | PipelineDeleteResult
   | PipelineClearRangeResult
+  | PipelineMutateResult
   | PipelineCommitResult;
 
 // ── Builder ───────────────────────────────────────────────────────────────────
@@ -192,6 +200,127 @@ export class PipelineBuilder {
     return this;
   }
 
+  // ── Atomic mutations ──────────────────────────────────────────────────────
+
+  private mutateRaw(op: ProtoMutationType, key: Key, param: Buffer): this {
+    this.commands.push(
+      PipelineCommand.create({
+        mutate: PipelineMutateCommand.create({
+          mutationType: op,
+          key: ProtoKey.create({ packed: key.packed }),
+          param,
+        }),
+      }),
+    );
+    return this;
+  }
+
+  /** Add an `add` command: atomically add `delta` to the 8-byte LE integer at `key`. */
+  add(key: Key, delta: bigint): this {
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64LE(delta);
+    return this.mutateRaw(ProtoMutationType.ADD, key, buf);
+  }
+
+  /** Add a `bitAnd` command. */
+  bitAnd(key: Key, mask: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_AND,
+      key,
+      mask instanceof Value ? mask.bytes : mask,
+    );
+  }
+
+  /** Add a `bitOr` command. */
+  bitOr(key: Key, operand: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_OR,
+      key,
+      operand instanceof Value ? operand.bytes : operand,
+    );
+  }
+
+  /** Add a `bitXor` command. */
+  bitXor(key: Key, operand: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.BIT_XOR,
+      key,
+      operand instanceof Value ? operand.bytes : operand,
+    );
+  }
+
+  /** Add an `appendIfFits` command. */
+  appendIfFits(key: Key, suffix: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.APPEND_IF_FITS,
+      key,
+      suffix instanceof Value ? suffix.bytes : suffix,
+    );
+  }
+
+  /** Add an `atomicMax` command: set key to lex max of its value and `candidate`. */
+  atomicMax(key: Key, candidate: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.MAX,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Add an `atomicMin` command: set key to lex min of its value and `candidate`. */
+  atomicMin(key: Key, candidate: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.MIN,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Add a `byteMax` command. */
+  byteMax(key: Key, candidate: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.BYTE_MAX,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Add a `byteMin` command. */
+  byteMin(key: Key, candidate: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.BYTE_MIN,
+      key,
+      candidate instanceof Value ? candidate.bytes : candidate,
+    );
+  }
+
+  /** Add a `compareAndClear` command: clear `key` if its value matches `expected`. */
+  compareAndClear(key: Key, expected: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.COMPARE_AND_CLEAR,
+      key,
+      expected instanceof Value ? expected.bytes : expected,
+    );
+  }
+
+  /** Add a `setVersionstampedKey` command. */
+  setVersionstampedKey(key: Key, value: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.SET_VERSIONSTAMPED_KEY,
+      key,
+      value instanceof Value ? value.bytes : value,
+    );
+  }
+
+  /** Add a `setVersionstampedValue` command. */
+  setVersionstampedValue(key: Key, value: Buffer | Value): this {
+    return this.mutateRaw(
+      ProtoMutationType.SET_VERSIONSTAMPED_VALUE,
+      key,
+      value instanceof Value ? value.bytes : value,
+    );
+  }
+
   /**
    * Explicitly commit at this position in the pipeline.
    *
@@ -240,6 +369,7 @@ export class PipelineBuilder {
             if (r.set !== undefined) return { kind: "set" as const };
             if (r.delete !== undefined) return { kind: "delete" as const };
             if (r.clearRange !== undefined) return { kind: "clearRange" as const };
+            if (r.mutate !== undefined) return { kind: "mutate" as const };
             if (r.commit !== undefined) return { kind: "commit" as const };
             throw new Error("Unknown pipeline result type");
           });

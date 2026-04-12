@@ -633,6 +633,15 @@ async fn cmd_pipeline(
                     )
                 }
             },
+            PipelineResult::Mutate => match global.output {
+                OutputFormat::Text => println!("[{idx}] mutate: ok"),
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({"index": idx, "op": "mutate", "ok": true})
+                    )
+                }
+            },
             PipelineResult::Commit => match global.output {
                 OutputFormat::Text => println!("[{idx}] commit: ok"),
                 OutputFormat::Json => {

@@ -69,6 +69,31 @@ message GetRangePage {
   repeated KeyValue results = 1;
 }
 
+message MutateRequest {
+  string       transaction_id = 1;
+  MutationType mutation_type  = 2;
+  Key          key            = 3;
+  bytes        param          = 4; // operand; semantics depend on mutation_type
+}
+
+// --- Atomic mutation types ---
+
+enum MutationType {
+  MUTATION_TYPE_UNSPECIFIED  = 0;  // invalid; server rejects with INVALID_ARGUMENT
+  ADD                        = 1;  // add param as 8-byte little-endian signed integer
+  BIT_AND                    = 2;  // bitwise AND with param
+  BIT_OR                     = 3;  // bitwise OR with param
+  BIT_XOR                    = 4;  // bitwise XOR with param
+  APPEND_IF_FITS             = 5;  // append param if result fits within value size limit
+  MAX                        = 6;  // set to lexicographic max of existing value and param
+  MIN                        = 7;  // set to lexicographic min of existing value and param
+  SET_VERSIONSTAMPED_KEY     = 8;  // key has 10-byte placeholder + 4-byte LE offset appended
+  SET_VERSIONSTAMPED_VALUE   = 9;  // value has 10-byte placeholder + 4-byte LE offset appended
+  BYTE_MIN                   = 10; // set to byte-wise min
+  BYTE_MAX                   = 11; // set to byte-wise max
+  COMPARE_AND_CLEAR          = 12; // clear key if current value equals param
+}
+
 // --- Pipeline ---
 
 // A pipeline bundles multiple commands into a single RPC.
@@ -89,6 +114,11 @@ message PipelineClearRangeCommand {
   Key low  = 1; // inclusive lower bound
   Key high = 2; // exclusive upper bound
 }
+message PipelineMutateCommand {
+  MutationType mutation_type = 1;
+  Key          key           = 2;
+  bytes        param         = 3;
+}
 // Commit is optional: if present it terminates execution at that position.
 // If absent the server commits implicitly after all commands.
 message PipelineCommitCommand {}
@@ -101,6 +131,7 @@ message PipelineCommand {
     PipelineGetRangeCommand   get_range   = 4;
     PipelineCommitCommand     commit      = 5;
     PipelineClearRangeCommand clear_range = 6;
+    PipelineMutateCommand     mutate      = 7;
   }
 }
 
@@ -108,7 +139,7 @@ message PipelineGetResult      { repeated KeyResult results = 1; }
 message PipelineGetRangeResult { repeated KeyValue  results = 1; }
 
 // One entry per command; indices align with the request list.
-// set / delete / commit / clear_range slots carry no payload (Empty).
+// set / delete / commit / clear_range / mutate slots carry no payload (Empty).
 message PipelineCommandResult {
   oneof result {
     PipelineGetResult      get         = 1;
@@ -117,6 +148,7 @@ message PipelineCommandResult {
     PipelineGetRangeResult get_range   = 4;
     google.protobuf.Empty  commit      = 5;
     google.protobuf.Empty  clear_range = 6;
+    google.protobuf.Empty  mutate      = 7;
   }
 }
 
@@ -134,6 +166,7 @@ service FdbGateway {
   rpc Set        (SetRequest)        returns (google.protobuf.Empty);
   rpc Delete     (DeleteRequest)     returns (google.protobuf.Empty);
   rpc ClearRange (ClearRangeRequest) returns (google.protobuf.Empty);
+  rpc Mutate     (MutateRequest)     returns (google.protobuf.Empty);
 
   // Server-streaming: sends pages until range is exhausted or limit reached.
   rpc GetRange (GetRangeRequest) returns (stream GetRangePage);

@@ -75,7 +75,7 @@ def _decode_results(proto_results: list) -> list[PipelineResult]:
                 )
             )
         else:
-            # set, delete, clear_range, commit — no payload
+            # set, delete, clear_range, mutate, commit — no payload
             out.append(None)
     return out
 
@@ -176,6 +176,78 @@ class Pipeline:
             )
         )
         return self
+
+    # ── Atomic mutations ──────────────────────────────────────────────────────
+
+    def _mutate(self, mutation_type: int, key: Key, param: bytes) -> Pipeline:
+        self._commands.append(
+            pb2.PipelineCommand(
+                mutate=pb2.PipelineMutateCommand(
+                    mutation_type=mutation_type,
+                    key=pb2.Key(packed=key.pack()),
+                    param=param,
+                )
+            )
+        )
+        return self
+
+    def add(self, key: Key, delta: int) -> Pipeline:
+        """Atomically add *delta* to the 8-byte little-endian integer at *key*."""
+        return self._mutate(1, key, delta.to_bytes(8, "little", signed=True))
+
+    def bit_and(self, key: Key, mask: bytes | Value) -> Pipeline:
+        """Atomically bitwise-AND the value at *key* with *mask*."""
+        return self._mutate(2, key, mask.value if isinstance(mask, Value) else bytes(mask))
+
+    def bit_or(self, key: Key, operand: bytes | Value) -> Pipeline:
+        """Atomically bitwise-OR the value at *key* with *operand*."""
+        return self._mutate(3, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def bit_xor(self, key: Key, operand: bytes | Value) -> Pipeline:
+        """Atomically bitwise-XOR the value at *key* with *operand*."""
+        return self._mutate(4, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def append_if_fits(self, key: Key, suffix: bytes | Value) -> Pipeline:
+        """Atomically append *suffix* to the value at *key* if it fits."""
+        return self._mutate(5, key, suffix.value if isinstance(suffix, Value) else bytes(suffix))
+
+    def atomic_max(self, key: Key, candidate: bytes | Value) -> Pipeline:
+        """Atomically set *key* to the lex max of its value and *candidate*."""
+        return self._mutate(
+            6, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def atomic_min(self, key: Key, candidate: bytes | Value) -> Pipeline:
+        """Atomically set *key* to the lex min of its value and *candidate*."""
+        return self._mutate(
+            7, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def set_versionstamped_key(self, key: Key, value: bytes | Value) -> Pipeline:
+        """Set *key* (containing a versionstamp placeholder) to *value*."""
+        return self._mutate(8, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def set_versionstamped_value(self, key: Key, value: bytes | Value) -> Pipeline:
+        """Set *key* to *value* (which contains a versionstamp placeholder)."""
+        return self._mutate(9, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def byte_max(self, key: Key, candidate: bytes | Value) -> Pipeline:
+        """Atomically set *key* to the byte-wise max of its value and *candidate*."""
+        return self._mutate(
+            11, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def byte_min(self, key: Key, candidate: bytes | Value) -> Pipeline:
+        """Atomically set *key* to the byte-wise min of its value and *candidate*."""
+        return self._mutate(
+            10, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def compare_and_clear(self, key: Key, expected: bytes | Value) -> Pipeline:
+        """Clear *key* if its current value equals *expected*; otherwise no-op."""
+        return self._mutate(
+            12, key, expected.value if isinstance(expected, Value) else bytes(expected)
+        )
 
     def commit(self) -> Pipeline:
         """
@@ -293,6 +365,78 @@ class AsyncPipeline:
             )
         )
         return self
+
+    # ── Atomic mutations ──────────────────────────────────────────────────────
+
+    def _mutate(self, mutation_type: int, key: Key, param: bytes) -> AsyncPipeline:
+        self._commands.append(
+            pb2.PipelineCommand(
+                mutate=pb2.PipelineMutateCommand(
+                    mutation_type=mutation_type,
+                    key=pb2.Key(packed=key.pack()),
+                    param=param,
+                )
+            )
+        )
+        return self
+
+    def add(self, key: Key, delta: int) -> AsyncPipeline:
+        """Atomically add *delta* to the 8-byte little-endian integer at *key*."""
+        return self._mutate(1, key, delta.to_bytes(8, "little", signed=True))
+
+    def bit_and(self, key: Key, mask: bytes | Value) -> AsyncPipeline:
+        """Atomically bitwise-AND the value at *key* with *mask*."""
+        return self._mutate(2, key, mask.value if isinstance(mask, Value) else bytes(mask))
+
+    def bit_or(self, key: Key, operand: bytes | Value) -> AsyncPipeline:
+        """Atomically bitwise-OR the value at *key* with *operand*."""
+        return self._mutate(3, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def bit_xor(self, key: Key, operand: bytes | Value) -> AsyncPipeline:
+        """Atomically bitwise-XOR the value at *key* with *operand*."""
+        return self._mutate(4, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def append_if_fits(self, key: Key, suffix: bytes | Value) -> AsyncPipeline:
+        """Atomically append *suffix* to the value at *key* if it fits."""
+        return self._mutate(5, key, suffix.value if isinstance(suffix, Value) else bytes(suffix))
+
+    def atomic_max(self, key: Key, candidate: bytes | Value) -> AsyncPipeline:
+        """Atomically set *key* to the lex max of its value and *candidate*."""
+        return self._mutate(
+            6, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def atomic_min(self, key: Key, candidate: bytes | Value) -> AsyncPipeline:
+        """Atomically set *key* to the lex min of its value and *candidate*."""
+        return self._mutate(
+            7, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def set_versionstamped_key(self, key: Key, value: bytes | Value) -> AsyncPipeline:
+        """Set *key* (containing a versionstamp placeholder) to *value*."""
+        return self._mutate(8, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def set_versionstamped_value(self, key: Key, value: bytes | Value) -> AsyncPipeline:
+        """Set *key* to *value* (which contains a versionstamp placeholder)."""
+        return self._mutate(9, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def byte_max(self, key: Key, candidate: bytes | Value) -> AsyncPipeline:
+        """Atomically set *key* to the byte-wise max of its value and *candidate*."""
+        return self._mutate(
+            11, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def byte_min(self, key: Key, candidate: bytes | Value) -> AsyncPipeline:
+        """Atomically set *key* to the byte-wise min of its value and *candidate*."""
+        return self._mutate(
+            10, key, candidate.value if isinstance(candidate, Value) else bytes(candidate)
+        )
+
+    def compare_and_clear(self, key: Key, expected: bytes | Value) -> AsyncPipeline:
+        """Clear *key* if its current value equals *expected*; otherwise no-op."""
+        return self._mutate(
+            12, key, expected.value if isinstance(expected, Value) else bytes(expected)
+        )
 
     def commit(self) -> AsyncPipeline:
         """Explicitly commit at this position (optional)."""

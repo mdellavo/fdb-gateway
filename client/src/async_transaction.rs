@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
     self, ClearRangeRequest, CommitRequest, DeleteRequest, GetRangeRequest, GetRequest, KeyValue,
-    RollbackRequest, SetRequest,
+    MutateRequest, MutationType as ProtoMutationType, RollbackRequest, SetRequest,
 };
 use crate::types::{strinc, Key, RangeOptions, TransactionMetrics, Value};
 
@@ -249,6 +249,123 @@ impl AsyncTransaction {
             .await?;
         self.keys_deleted += keys.len() as u64;
         Ok(())
+    }
+
+    // ── Atomic mutations ──────────────────────────────────────────────────────
+
+    async fn mutate_raw(&mut self, op: ProtoMutationType, key: Key, param: Vec<u8>) -> Result<()> {
+        self.stub
+            .mutate(MutateRequest {
+                transaction_id: self.id.clone(),
+                mutation_type: op as i32,
+                key: Some(proto::Key {
+                    packed: self.prefixed(&key).0.to_vec(),
+                }),
+                param,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Atomically add `delta` to the 8-byte little-endian integer stored at `key`.
+    ///
+    /// The key must already contain an 8-byte value, or must not exist yet (in
+    /// which case it is treated as zero). Use negative `delta` to decrement.
+    pub async fn add(&mut self, key: Key, delta: i64) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::Add, key, delta.to_le_bytes().to_vec())
+            .await
+    }
+
+    /// Atomically bitwise-AND the value at `key` with `mask`.
+    pub async fn bit_and(&mut self, key: Key, mask: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::BitAnd, key, mask.0.to_vec())
+            .await
+    }
+
+    /// Atomically bitwise-OR the value at `key` with `operand`.
+    pub async fn bit_or(&mut self, key: Key, operand: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::BitOr, key, operand.0.to_vec())
+            .await
+    }
+
+    /// Atomically bitwise-XOR the value at `key` with `operand`.
+    pub async fn bit_xor(&mut self, key: Key, operand: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::BitXor, key, operand.0.to_vec())
+            .await
+    }
+
+    /// Atomically append `suffix` to the value at `key`, if the result fits
+    /// within FDB's value size limit.
+    pub async fn append_if_fits(&mut self, key: Key, suffix: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::AppendIfFits, key, suffix.0.to_vec())
+            .await
+    }
+
+    /// Atomically set `key` to the lexicographic maximum of its current value
+    /// and `candidate`.
+    pub async fn atomic_max(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::Max, key, candidate.0.to_vec())
+            .await
+    }
+
+    /// Atomically set `key` to the lexicographic minimum of its current value
+    /// and `candidate`.
+    pub async fn atomic_min(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::Min, key, candidate.0.to_vec())
+            .await
+    }
+
+    /// Atomically set `key` to the byte-wise maximum of its current value and
+    /// `candidate`.
+    pub async fn byte_max(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::ByteMax, key, candidate.0.to_vec())
+            .await
+    }
+
+    /// Atomically set `key` to the byte-wise minimum of its current value and
+    /// `candidate`.
+    pub async fn byte_min(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::ByteMin, key, candidate.0.to_vec())
+            .await
+    }
+
+    /// Atomically clear `key` if its current value equals `expected`.
+    ///
+    /// If the current value does not match, the key is left unchanged.
+    pub async fn compare_and_clear(&mut self, key: Key, expected: Value) -> Result<()> {
+        self.mutate_raw(ProtoMutationType::CompareAndClear, key, expected.0.to_vec())
+            .await
+    }
+
+    /// Set `key` to `value` where the key contains a 10-byte versionstamp
+    /// placeholder (filled in by FDB at commit time).
+    ///
+    /// The key must contain 10 zero bytes as a placeholder for the versionstamp,
+    /// followed by a 4-byte little-endian integer indicating the byte offset
+    /// of the placeholder within the key. FDB replaces the placeholder with
+    /// the actual 80-bit versionstamp when the transaction commits.
+    pub async fn set_versionstamped_key(&mut self, key: Key, value: Value) -> Result<()> {
+        self.mutate_raw(
+            ProtoMutationType::SetVersionstampedKey,
+            key,
+            value.0.to_vec(),
+        )
+        .await
+    }
+
+    /// Set `key` to `value` where the value contains a 10-byte versionstamp
+    /// placeholder (filled in by FDB at commit time).
+    ///
+    /// The value must contain 10 zero bytes as a placeholder for the versionstamp,
+    /// followed by a 4-byte little-endian integer indicating the byte offset
+    /// of the placeholder within the value.
+    pub async fn set_versionstamped_value(&mut self, key: Key, value: Value) -> Result<()> {
+        self.mutate_raw(
+            ProtoMutationType::SetVersionstampedValue,
+            key,
+            value.0.to_vec(),
+        )
+        .await
     }
 
     /// Atomically delete all keys in the range `[low, high)`.

@@ -1090,3 +1090,191 @@ async fn pipeline_clear_range_prefix() {
     assert_eq!(vals[0], None);
     assert_eq!(vals[1], None);
 }
+
+// ── atomic mutations ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_add_counter() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "counter"));
+
+    // Initialize to 0
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from(0i64.to_le_bytes().as_slice()))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    // Increment 3 times
+    for _ in 0..3 {
+        let mut tr = client.begin().await.unwrap();
+        tr.add(key.clone(), 1).await.unwrap();
+        tr.commit().await.unwrap();
+    }
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[key.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let raw = vals[0].as_ref().unwrap();
+    let n = i64::from_le_bytes(raw.0.as_ref().try_into().unwrap());
+    assert_eq!(n, 3);
+}
+
+#[tokio::test]
+async fn async_bit_and_mask() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "bits"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from([0xFFu8].as_slice()))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    tr.bit_and(key.clone(), Value::from([0x0Fu8].as_slice()))
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], Some(Value::from([0x0Fu8].as_slice())));
+}
+
+#[tokio::test]
+async fn async_compare_and_clear_match() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "cac"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("expected"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    tr.compare_and_clear(key.clone(), Value::from("expected"))
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(vals[0], None, "key should have been cleared");
+}
+
+#[tokio::test]
+async fn async_compare_and_clear_no_match() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "cac"));
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("actual"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    tr.compare_and_clear(key.clone(), Value::from("wrong"))
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(
+        vals[0],
+        Some(Value::from("actual")),
+        "key should be unchanged"
+    );
+}
+
+#[tokio::test]
+async fn pipeline_add_counter() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "counter"));
+
+    // Init + add in one pipeline
+    let results = client
+        .pipeline()
+        .set(&[(key.clone(), Value::from(0i64.to_le_bytes().as_slice()))])
+        .add(key.clone(), 1)
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(matches!(results[0], PipelineResult::Set));
+    assert!(matches!(results[1], PipelineResult::Mutate));
+    assert!(matches!(results[2], PipelineResult::Commit)); // implicit
+
+    // Verify value = 1
+    let mut tr = client.begin().await.unwrap();
+    let vals = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let raw = vals[0].as_ref().unwrap();
+    let n = i64::from_le_bytes(raw.0.as_ref().try_into().unwrap());
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn sync_add_counter() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+        let ns = Uuid::new_v4().to_string();
+        let key = Key::from_tuple((ns.as_str(), "counter"));
+
+        let mut tr = client.begin().unwrap();
+        tr.set(&[(key.clone(), Value::from(0i64.to_le_bytes().as_slice()))])
+            .unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        tr.add(key.clone(), 5).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin().unwrap();
+        let vals = tr.get(&[key]).unwrap();
+        tr.commit().unwrap();
+
+        let raw = vals[0].as_ref().unwrap();
+        let n = i64::from_le_bytes(raw.0.as_ref().try_into().unwrap());
+        assert_eq!(n, 5);
+    })
+    .await
+    .unwrap();
+}

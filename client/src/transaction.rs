@@ -78,6 +78,132 @@ impl Transaction {
         )
     }
 
+    /// Atomically add `delta` to the 8-byte little-endian integer at `key`.
+    ///
+    /// See [`AsyncTransaction::add`](crate::AsyncTransaction::add).
+    pub fn add(&mut self, key: Key, delta: i64) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .add(key, delta),
+        )
+    }
+
+    /// Atomically bitwise-AND the value at `key` with `mask`.
+    pub fn bit_and(&mut self, key: Key, mask: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .bit_and(key, mask),
+        )
+    }
+
+    /// Atomically bitwise-OR the value at `key` with `operand`.
+    pub fn bit_or(&mut self, key: Key, operand: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .bit_or(key, operand),
+        )
+    }
+
+    /// Atomically bitwise-XOR the value at `key` with `operand`.
+    pub fn bit_xor(&mut self, key: Key, operand: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .bit_xor(key, operand),
+        )
+    }
+
+    /// Atomically append `suffix` to the value at `key` if result fits.
+    pub fn append_if_fits(&mut self, key: Key, suffix: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .append_if_fits(key, suffix),
+        )
+    }
+
+    /// Atomically set `key` to the lexicographic max of its value and `candidate`.
+    pub fn atomic_max(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .atomic_max(key, candidate),
+        )
+    }
+
+    /// Atomically set `key` to the lexicographic min of its value and `candidate`.
+    pub fn atomic_min(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .atomic_min(key, candidate),
+        )
+    }
+
+    /// Atomically set `key` to the byte-wise max of its value and `candidate`.
+    pub fn byte_max(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .byte_max(key, candidate),
+        )
+    }
+
+    /// Atomically set `key` to the byte-wise min of its value and `candidate`.
+    pub fn byte_min(&mut self, key: Key, candidate: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .byte_min(key, candidate),
+        )
+    }
+
+    /// Atomically clear `key` if its current value equals `expected`.
+    pub fn compare_and_clear(&mut self, key: Key, expected: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .compare_and_clear(key, expected),
+        )
+    }
+
+    /// Set `key` (containing a versionstamp placeholder) to `value`.
+    ///
+    /// See [`AsyncTransaction::set_versionstamped_key`](crate::AsyncTransaction::set_versionstamped_key).
+    pub fn set_versionstamped_key(&mut self, key: Key, value: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .set_versionstamped_key(key, value),
+        )
+    }
+
+    /// Set `key` to `value` (which contains a versionstamp placeholder).
+    ///
+    /// See [`AsyncTransaction::set_versionstamped_value`](crate::AsyncTransaction::set_versionstamped_value).
+    pub fn set_versionstamped_value(&mut self, key: Key, value: Value) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .set_versionstamped_value(key, value),
+        )
+    }
+
     /// Atomically delete all keys in the range `[low, high)`.
     ///
     /// See [`AsyncTransaction::clear_range`](crate::AsyncTransaction::clear_range).

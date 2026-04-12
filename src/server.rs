@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use foundationdb::options::StreamingMode;
+use foundationdb::options::{MutationType as FdbMutationType, StreamingMode};
 use foundationdb::{Database, RangeOption, Transaction};
 use futures::future;
 use tokio::sync::Mutex;
@@ -18,8 +18,9 @@ use crate::proto::{
     pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
     BeginTransactionResponse, ClearRangeRequest, CommitRequest, DeleteRequest,
     ExecutePipelineRequest, ExecutePipelineResponse, GetRangePage, GetRangeRequest, GetRequest,
-    GetResponse, Key, KeyResult, KeyValue, PingRequest, PingResponse, PipelineCommandResult,
-    PipelineGetRangeResult, PipelineGetResult, RollbackRequest, SetRequest,
+    GetResponse, Key, KeyResult, KeyValue, MutateRequest, MutationType as ProtoMutationType,
+    PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult, PipelineGetResult,
+    RollbackRequest, SetRequest,
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
@@ -50,6 +51,28 @@ fn parent_cx<T>(req: &Request<T>) -> opentelemetry::Context {
         .get::<opentelemetry::Context>()
         .cloned()
         .unwrap_or_default()
+}
+
+/// Map a proto `MutationType` discriminant to the corresponding FDB mutation type.
+fn proto_to_fdb_mutation(t: i32) -> Result<FdbMutationType, Status> {
+    use ProtoMutationType as P;
+    match P::try_from(t).unwrap_or(P::Unspecified) {
+        P::Add => Ok(FdbMutationType::Add),
+        P::BitAnd => Ok(FdbMutationType::BitAnd),
+        P::BitOr => Ok(FdbMutationType::BitOr),
+        P::BitXor => Ok(FdbMutationType::BitXor),
+        P::AppendIfFits => Ok(FdbMutationType::AppendIfFits),
+        P::Max => Ok(FdbMutationType::Max),
+        P::Min => Ok(FdbMutationType::Min),
+        P::SetVersionstampedKey => Ok(FdbMutationType::SetVersionstampedKey),
+        P::SetVersionstampedValue => Ok(FdbMutationType::SetVersionstampedValue),
+        P::ByteMin => Ok(FdbMutationType::ByteMin),
+        P::ByteMax => Ok(FdbMutationType::ByteMax),
+        P::CompareAndClear => Ok(FdbMutationType::CompareAndClear),
+        P::Unspecified => Err(Status::invalid_argument(
+            "mutation_type must not be UNSPECIFIED",
+        )),
+    }
 }
 
 /// Transactions older than this are reaped. FDB caps transaction lifetimes at
@@ -424,6 +447,49 @@ impl FdbGateway for GatewayServer {
         result
     }
 
+    // ---- Atomic mutation ----
+
+    async fn mutate(&self, request: Request<MutateRequest>) -> Result<Response<()>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+        let fdb_op = proto_to_fdb_mutation(req.mutation_type)?;
+        let span = tracing::info_span!(
+            "fdb.mutate",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Mutate",
+            "db.system" = "foundationdb",
+            "db.operation" = "atomic_op",
+            transaction_id = %req.transaction_id,
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
+
+            let guard = entry.lock().await;
+            let trx = guard
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+
+            let key = req
+                .key
+                .as_ref()
+                .ok_or_else(|| Status::invalid_argument("missing key"))?
+                .packed
+                .as_slice();
+
+            trx.atomic_op(key, &req.param, fdb_op);
+            self.metrics.keys_written.inc();
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics.record_rpc("mutate", start, result.is_ok());
+        result
+    }
+
     // ---- Server-streaming get_range ----
 
     type GetRangeStream = GetRangeResponseStream;
@@ -776,6 +842,21 @@ impl FdbGateway for GatewayServer {
                         t.clear_range(low, high);
                         results.push(PipelineCommandResult {
                             result: Some(PipelineRes::ClearRange(())),
+                        });
+                    }
+                    Some(PipelineCmd::Mutate(m)) => {
+                        let fdb_op = proto_to_fdb_mutation(m.mutation_type)?;
+                        let t = trx.as_ref().unwrap();
+                        let key = m
+                            .key
+                            .as_ref()
+                            .ok_or_else(|| Status::invalid_argument("missing key"))?
+                            .packed
+                            .as_slice();
+                        t.atomic_op(key, &m.param, fdb_op);
+                        self.metrics.keys_written.inc();
+                        results.push(PipelineCommandResult {
+                            result: Some(PipelineRes::Mutate(())),
                         });
                     }
                     Some(PipelineCmd::Commit(_)) => {

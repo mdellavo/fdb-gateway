@@ -8,6 +8,7 @@ export type {
   PipelineDeleteResult,
   PipelineGetRangeResult,
   PipelineGetResult,
+  PipelineMutateResult,
   PipelineResult,
   PipelineSetResult,
 } from "./pipeline";

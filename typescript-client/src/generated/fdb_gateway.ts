@@ -24,6 +24,118 @@ import { Empty } from "./google/protobuf/empty";
 
 export const protobufPackage = "fdb_gateway.v1";
 
+export enum MutationType {
+  /** MUTATION_TYPE_UNSPECIFIED - invalid; server rejects with INVALID_ARGUMENT */
+  MUTATION_TYPE_UNSPECIFIED = 0,
+  /** ADD - add param as 8-byte little-endian signed integer */
+  ADD = 1,
+  /** BIT_AND - bitwise AND with param */
+  BIT_AND = 2,
+  /** BIT_OR - bitwise OR with param */
+  BIT_OR = 3,
+  /** BIT_XOR - bitwise XOR with param */
+  BIT_XOR = 4,
+  /** APPEND_IF_FITS - append param if result fits within value size limit */
+  APPEND_IF_FITS = 5,
+  /** MAX - set to lexicographic max of existing value and param */
+  MAX = 6,
+  /** MIN - set to lexicographic min of existing value and param */
+  MIN = 7,
+  /** SET_VERSIONSTAMPED_KEY - key has 10-byte placeholder + 4-byte LE offset appended */
+  SET_VERSIONSTAMPED_KEY = 8,
+  /** SET_VERSIONSTAMPED_VALUE - value has 10-byte placeholder + 4-byte LE offset appended */
+  SET_VERSIONSTAMPED_VALUE = 9,
+  /** BYTE_MIN - set to byte-wise min */
+  BYTE_MIN = 10,
+  /** BYTE_MAX - set to byte-wise max */
+  BYTE_MAX = 11,
+  /** COMPARE_AND_CLEAR - clear key if current value equals param */
+  COMPARE_AND_CLEAR = 12,
+  UNRECOGNIZED = -1,
+}
+
+export function mutationTypeFromJSON(object: any): MutationType {
+  switch (object) {
+    case 0:
+    case "MUTATION_TYPE_UNSPECIFIED":
+      return MutationType.MUTATION_TYPE_UNSPECIFIED;
+    case 1:
+    case "ADD":
+      return MutationType.ADD;
+    case 2:
+    case "BIT_AND":
+      return MutationType.BIT_AND;
+    case 3:
+    case "BIT_OR":
+      return MutationType.BIT_OR;
+    case 4:
+    case "BIT_XOR":
+      return MutationType.BIT_XOR;
+    case 5:
+    case "APPEND_IF_FITS":
+      return MutationType.APPEND_IF_FITS;
+    case 6:
+    case "MAX":
+      return MutationType.MAX;
+    case 7:
+    case "MIN":
+      return MutationType.MIN;
+    case 8:
+    case "SET_VERSIONSTAMPED_KEY":
+      return MutationType.SET_VERSIONSTAMPED_KEY;
+    case 9:
+    case "SET_VERSIONSTAMPED_VALUE":
+      return MutationType.SET_VERSIONSTAMPED_VALUE;
+    case 10:
+    case "BYTE_MIN":
+      return MutationType.BYTE_MIN;
+    case 11:
+    case "BYTE_MAX":
+      return MutationType.BYTE_MAX;
+    case 12:
+    case "COMPARE_AND_CLEAR":
+      return MutationType.COMPARE_AND_CLEAR;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return MutationType.UNRECOGNIZED;
+  }
+}
+
+export function mutationTypeToJSON(object: MutationType): string {
+  switch (object) {
+    case MutationType.MUTATION_TYPE_UNSPECIFIED:
+      return "MUTATION_TYPE_UNSPECIFIED";
+    case MutationType.ADD:
+      return "ADD";
+    case MutationType.BIT_AND:
+      return "BIT_AND";
+    case MutationType.BIT_OR:
+      return "BIT_OR";
+    case MutationType.BIT_XOR:
+      return "BIT_XOR";
+    case MutationType.APPEND_IF_FITS:
+      return "APPEND_IF_FITS";
+    case MutationType.MAX:
+      return "MAX";
+    case MutationType.MIN:
+      return "MIN";
+    case MutationType.SET_VERSIONSTAMPED_KEY:
+      return "SET_VERSIONSTAMPED_KEY";
+    case MutationType.SET_VERSIONSTAMPED_VALUE:
+      return "SET_VERSIONSTAMPED_VALUE";
+    case MutationType.BYTE_MIN:
+      return "BYTE_MIN";
+    case MutationType.BYTE_MAX:
+      return "BYTE_MAX";
+    case MutationType.COMPARE_AND_CLEAR:
+      return "COMPARE_AND_CLEAR";
+    case MutationType.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
 /** A key encoded as FDB tuple-packed bytes (produced by fdb.tuple.pack() on the client). */
 export interface Key {
   packed: Buffer;
@@ -115,6 +227,16 @@ export interface GetRangePage {
   results: KeyValue[];
 }
 
+export interface MutateRequest {
+  transactionId: string;
+  mutationType: MutationType;
+  key?:
+    | Key
+    | undefined;
+  /** operand; semantics depend on mutation_type */
+  param: Buffer;
+}
+
 export interface PipelineGetCommand {
   keys: Key[];
   snapshot: boolean;
@@ -149,6 +271,12 @@ export interface PipelineClearRangeCommand {
   high?: Key | undefined;
 }
 
+export interface PipelineMutateCommand {
+  mutationType: MutationType;
+  key?: Key | undefined;
+  param: Buffer;
+}
+
 /**
  * Commit is optional: if present it terminates execution at that position.
  * If absent the server commits implicitly after all commands.
@@ -163,6 +291,7 @@ export interface PipelineCommand {
   getRange?: PipelineGetRangeCommand | undefined;
   commit?: PipelineCommitCommand | undefined;
   clearRange?: PipelineClearRangeCommand | undefined;
+  mutate?: PipelineMutateCommand | undefined;
 }
 
 export interface PipelineGetResult {
@@ -175,7 +304,7 @@ export interface PipelineGetRangeResult {
 
 /**
  * One entry per command; indices align with the request list.
- * set / delete / commit / clear_range slots carry no payload (Empty).
+ * set / delete / commit / clear_range / mutate slots carry no payload (Empty).
  */
 export interface PipelineCommandResult {
   get?: PipelineGetResult | undefined;
@@ -184,6 +313,7 @@ export interface PipelineCommandResult {
   getRange?: PipelineGetRangeResult | undefined;
   commit?: Empty | undefined;
   clearRange?: Empty | undefined;
+  mutate?: Empty | undefined;
 }
 
 export interface ExecutePipelineRequest {
@@ -1411,6 +1541,122 @@ export const GetRangePage: MessageFns<GetRangePage> = {
   },
 };
 
+function createBaseMutateRequest(): MutateRequest {
+  return { transactionId: "", mutationType: 0, key: undefined, param: Buffer.alloc(0) };
+}
+
+export const MutateRequest: MessageFns<MutateRequest> = {
+  encode(message: MutateRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.transactionId !== "") {
+      writer.uint32(10).string(message.transactionId);
+    }
+    if (message.mutationType !== 0) {
+      writer.uint32(16).int32(message.mutationType);
+    }
+    if (message.key !== undefined) {
+      Key.encode(message.key, writer.uint32(26).fork()).join();
+    }
+    if (message.param.length !== 0) {
+      writer.uint32(34).bytes(message.param);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MutateRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMutateRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.transactionId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.mutationType = reader.int32() as any;
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.key = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.param = Buffer.from(reader.bytes());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): MutateRequest {
+    return {
+      transactionId: isSet(object.transactionId)
+        ? globalThis.String(object.transactionId)
+        : isSet(object.transaction_id)
+        ? globalThis.String(object.transaction_id)
+        : "",
+      mutationType: isSet(object.mutationType)
+        ? mutationTypeFromJSON(object.mutationType)
+        : isSet(object.mutation_type)
+        ? mutationTypeFromJSON(object.mutation_type)
+        : 0,
+      key: isSet(object.key) ? Key.fromJSON(object.key) : undefined,
+      param: isSet(object.param) ? Buffer.from(bytesFromBase64(object.param)) : Buffer.alloc(0),
+    };
+  },
+
+  toJSON(message: MutateRequest): unknown {
+    const obj: any = {};
+    if (message.transactionId !== "") {
+      obj.transactionId = message.transactionId;
+    }
+    if (message.mutationType !== 0) {
+      obj.mutationType = mutationTypeToJSON(message.mutationType);
+    }
+    if (message.key !== undefined) {
+      obj.key = Key.toJSON(message.key);
+    }
+    if (message.param.length !== 0) {
+      obj.param = base64FromBytes(message.param);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MutateRequest>, I>>(base?: I): MutateRequest {
+    return MutateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MutateRequest>, I>>(object: I): MutateRequest {
+    const message = createBaseMutateRequest();
+    message.transactionId = object.transactionId ?? "";
+    message.mutationType = object.mutationType ?? 0;
+    message.key = (object.key !== undefined && object.key !== null) ? Key.fromPartial(object.key) : undefined;
+    message.param = object.param ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
 function createBasePipelineGetCommand(): PipelineGetCommand {
   return { keys: [], snapshot: false };
 }
@@ -1805,6 +2051,102 @@ export const PipelineClearRangeCommand: MessageFns<PipelineClearRangeCommand> = 
   },
 };
 
+function createBasePipelineMutateCommand(): PipelineMutateCommand {
+  return { mutationType: 0, key: undefined, param: Buffer.alloc(0) };
+}
+
+export const PipelineMutateCommand: MessageFns<PipelineMutateCommand> = {
+  encode(message: PipelineMutateCommand, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.mutationType !== 0) {
+      writer.uint32(8).int32(message.mutationType);
+    }
+    if (message.key !== undefined) {
+      Key.encode(message.key, writer.uint32(18).fork()).join();
+    }
+    if (message.param.length !== 0) {
+      writer.uint32(26).bytes(message.param);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PipelineMutateCommand {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBasePipelineMutateCommand();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.mutationType = reader.int32() as any;
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.key = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.param = Buffer.from(reader.bytes());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): PipelineMutateCommand {
+    return {
+      mutationType: isSet(object.mutationType)
+        ? mutationTypeFromJSON(object.mutationType)
+        : isSet(object.mutation_type)
+        ? mutationTypeFromJSON(object.mutation_type)
+        : 0,
+      key: isSet(object.key) ? Key.fromJSON(object.key) : undefined,
+      param: isSet(object.param) ? Buffer.from(bytesFromBase64(object.param)) : Buffer.alloc(0),
+    };
+  },
+
+  toJSON(message: PipelineMutateCommand): unknown {
+    const obj: any = {};
+    if (message.mutationType !== 0) {
+      obj.mutationType = mutationTypeToJSON(message.mutationType);
+    }
+    if (message.key !== undefined) {
+      obj.key = Key.toJSON(message.key);
+    }
+    if (message.param.length !== 0) {
+      obj.param = base64FromBytes(message.param);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PipelineMutateCommand>, I>>(base?: I): PipelineMutateCommand {
+    return PipelineMutateCommand.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PipelineMutateCommand>, I>>(object: I): PipelineMutateCommand {
+    const message = createBasePipelineMutateCommand();
+    message.mutationType = object.mutationType ?? 0;
+    message.key = (object.key !== undefined && object.key !== null) ? Key.fromPartial(object.key) : undefined;
+    message.param = object.param ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
 function createBasePipelineCommitCommand(): PipelineCommitCommand {
   return {};
 }
@@ -1856,6 +2198,7 @@ function createBasePipelineCommand(): PipelineCommand {
     getRange: undefined,
     commit: undefined,
     clearRange: undefined,
+    mutate: undefined,
   };
 }
 
@@ -1878,6 +2221,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
     }
     if (message.clearRange !== undefined) {
       PipelineClearRangeCommand.encode(message.clearRange, writer.uint32(50).fork()).join();
+    }
+    if (message.mutate !== undefined) {
+      PipelineMutateCommand.encode(message.mutate, writer.uint32(58).fork()).join();
     }
     return writer;
   },
@@ -1937,6 +2283,14 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
           message.clearRange = PipelineClearRangeCommand.decode(reader, reader.uint32());
           continue;
         }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.mutate = PipelineMutateCommand.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1962,6 +2316,7 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
         : isSet(object.clear_range)
         ? PipelineClearRangeCommand.fromJSON(object.clear_range)
         : undefined,
+      mutate: isSet(object.mutate) ? PipelineMutateCommand.fromJSON(object.mutate) : undefined,
     };
   },
 
@@ -1984,6 +2339,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
     }
     if (message.clearRange !== undefined) {
       obj.clearRange = PipelineClearRangeCommand.toJSON(message.clearRange);
+    }
+    if (message.mutate !== undefined) {
+      obj.mutate = PipelineMutateCommand.toJSON(message.mutate);
     }
     return obj;
   },
@@ -2010,6 +2368,9 @@ export const PipelineCommand: MessageFns<PipelineCommand> = {
       : undefined;
     message.clearRange = (object.clearRange !== undefined && object.clearRange !== null)
       ? PipelineClearRangeCommand.fromPartial(object.clearRange)
+      : undefined;
+    message.mutate = (object.mutate !== undefined && object.mutate !== null)
+      ? PipelineMutateCommand.fromPartial(object.mutate)
       : undefined;
     return message;
   },
@@ -2143,6 +2504,7 @@ function createBasePipelineCommandResult(): PipelineCommandResult {
     getRange: undefined,
     commit: undefined,
     clearRange: undefined,
+    mutate: undefined,
   };
 }
 
@@ -2165,6 +2527,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
     }
     if (message.clearRange !== undefined) {
       Empty.encode(message.clearRange, writer.uint32(50).fork()).join();
+    }
+    if (message.mutate !== undefined) {
+      Empty.encode(message.mutate, writer.uint32(58).fork()).join();
     }
     return writer;
   },
@@ -2224,6 +2589,14 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
           message.clearRange = Empty.decode(reader, reader.uint32());
           continue;
         }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.mutate = Empty.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2249,6 +2622,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
         : isSet(object.clear_range)
         ? Empty.fromJSON(object.clear_range)
         : undefined,
+      mutate: isSet(object.mutate) ? Empty.fromJSON(object.mutate) : undefined,
     };
   },
 
@@ -2271,6 +2645,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
     }
     if (message.clearRange !== undefined) {
       obj.clearRange = Empty.toJSON(message.clearRange);
+    }
+    if (message.mutate !== undefined) {
+      obj.mutate = Empty.toJSON(message.mutate);
     }
     return obj;
   },
@@ -2295,6 +2672,9 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
       : undefined;
     message.clearRange = (object.clearRange !== undefined && object.clearRange !== null)
       ? Empty.fromPartial(object.clearRange)
+      : undefined;
+    message.mutate = (object.mutate !== undefined && object.mutate !== null)
+      ? Empty.fromPartial(object.mutate)
       : undefined;
     return message;
   },
@@ -2500,6 +2880,15 @@ export const FdbGatewayService = {
     responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
     responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
   },
+  mutate: {
+    path: "/fdb_gateway.v1.FdbGateway/Mutate" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: MutateRequest): Buffer => Buffer.from(MutateRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): MutateRequest => MutateRequest.decode(value),
+    responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
+    responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
+  },
   /** Server-streaming: sends pages until range is exhausted or limit reached. */
   getRange: {
     path: "/fdb_gateway.v1.FdbGateway/GetRange" as const,
@@ -2533,6 +2922,7 @@ export interface FdbGatewayServer extends UntypedServiceImplementation {
   set: handleUnaryCall<SetRequest, Empty>;
   delete: handleUnaryCall<DeleteRequest, Empty>;
   clearRange: handleUnaryCall<ClearRangeRequest, Empty>;
+  mutate: handleUnaryCall<MutateRequest, Empty>;
   /** Server-streaming: sends pages until range is exhausted or limit reached. */
   getRange: handleServerStreamingCall<GetRangeRequest, GetRangePage>;
   /** Execute multiple commands in one transaction with a single round-trip. */
@@ -2638,6 +3028,18 @@ export interface FdbGatewayClient extends Client {
   ): ClientUnaryCall;
   clearRange(
     request: ClearRangeRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  mutate(request: MutateRequest, callback: (error: ServiceError | null, response: Empty) => void): ClientUnaryCall;
+  mutate(
+    request: MutateRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  mutate(
+    request: MutateRequest,
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: Empty) => void,

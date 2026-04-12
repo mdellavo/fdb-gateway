@@ -4,8 +4,9 @@ use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
     self, pipeline_command_result::Result as ProtoResult, ExecutePipelineRequest, KeyValue,
-    PipelineClearRangeCommand, PipelineCommand, PipelineCommitCommand, PipelineDeleteCommand,
-    PipelineGetCommand, PipelineGetRangeCommand, PipelineSetCommand,
+    MutationType as ProtoMutationType, PipelineClearRangeCommand, PipelineCommand,
+    PipelineCommitCommand, PipelineDeleteCommand, PipelineGetCommand, PipelineGetRangeCommand,
+    PipelineMutateCommand, PipelineSetCommand,
 };
 use crate::types::{strinc, Key, RangeOptions, Value};
 
@@ -22,6 +23,8 @@ pub enum PipelineResult {
     GetRange(Vec<(Key, Value)>),
     /// Result of a `clear_range` command (no payload).
     ClearRange,
+    /// Result of any atomic mutation command (no payload).
+    Mutate,
     /// The transaction was committed (explicit or implicit).
     Commit,
 }
@@ -184,6 +187,91 @@ impl PipelineBuilder {
         self
     }
 
+    // ── Atomic mutations ──────────────────────────────────────────────────────
+
+    fn mutate_raw(mut self, op: ProtoMutationType, key: Key, param: Vec<u8>) -> Self {
+        self.commands.push(PipelineCommand {
+            command: Some(proto::pipeline_command::Command::Mutate(
+                PipelineMutateCommand {
+                    mutation_type: op as i32,
+                    key: Some(proto::Key {
+                        packed: key.0.to_vec(),
+                    }),
+                    param,
+                },
+            )),
+        });
+        self
+    }
+
+    /// Add an `add` command: atomically add `delta` to the 8-byte LE integer at `key`.
+    pub fn add(self, key: Key, delta: i64) -> Self {
+        self.mutate_raw(ProtoMutationType::Add, key, delta.to_le_bytes().to_vec())
+    }
+
+    /// Add a `bit_and` command.
+    pub fn bit_and(self, key: Key, mask: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::BitAnd, key, mask.0.to_vec())
+    }
+
+    /// Add a `bit_or` command.
+    pub fn bit_or(self, key: Key, operand: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::BitOr, key, operand.0.to_vec())
+    }
+
+    /// Add a `bit_xor` command.
+    pub fn bit_xor(self, key: Key, operand: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::BitXor, key, operand.0.to_vec())
+    }
+
+    /// Add an `append_if_fits` command.
+    pub fn append_if_fits(self, key: Key, suffix: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::AppendIfFits, key, suffix.0.to_vec())
+    }
+
+    /// Add an `atomic_max` command: set key to lex max of current value and `candidate`.
+    pub fn atomic_max(self, key: Key, candidate: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::Max, key, candidate.0.to_vec())
+    }
+
+    /// Add an `atomic_min` command: set key to lex min of current value and `candidate`.
+    pub fn atomic_min(self, key: Key, candidate: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::Min, key, candidate.0.to_vec())
+    }
+
+    /// Add a `byte_max` command.
+    pub fn byte_max(self, key: Key, candidate: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::ByteMax, key, candidate.0.to_vec())
+    }
+
+    /// Add a `byte_min` command.
+    pub fn byte_min(self, key: Key, candidate: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::ByteMin, key, candidate.0.to_vec())
+    }
+
+    /// Add a `compare_and_clear` command: clear `key` if its value equals `expected`.
+    pub fn compare_and_clear(self, key: Key, expected: Value) -> Self {
+        self.mutate_raw(ProtoMutationType::CompareAndClear, key, expected.0.to_vec())
+    }
+
+    /// Add a `set_versionstamped_key` command.
+    pub fn set_versionstamped_key(self, key: Key, value: Value) -> Self {
+        self.mutate_raw(
+            ProtoMutationType::SetVersionstampedKey,
+            key,
+            value.0.to_vec(),
+        )
+    }
+
+    /// Add a `set_versionstamped_value` command.
+    pub fn set_versionstamped_value(self, key: Key, value: Value) -> Self {
+        self.mutate_raw(
+            ProtoMutationType::SetVersionstampedValue,
+            key,
+            value.0.to_vec(),
+        )
+    }
+
     /// Explicitly place a commit at this position in the pipeline.
     ///
     /// This is optional — if omitted the server commits implicitly after the
@@ -231,6 +319,7 @@ impl PipelineBuilder {
                         .collect(),
                 )),
                 Some(ProtoResult::ClearRange(_)) => Ok(PipelineResult::ClearRange),
+                Some(ProtoResult::Mutate(_)) => Ok(PipelineResult::Mutate),
                 Some(ProtoResult::Commit(_)) => Ok(PipelineResult::Commit),
                 None => Err(crate::error::Error::Status(tonic::Status::internal(
                     "pipeline result has no content",

@@ -145,6 +145,80 @@ class Transaction:
         )
         self._keys_deleted += len(keys)
 
+    # ── Atomic mutations ──────────────────────────────────────────────────────
+
+    def _mutate(self, mutation_type: int, key: Key, param: bytes) -> None:
+        self._check()
+        self._stub.Mutate(
+            pb2.MutateRequest(
+                transaction_id=self._id,
+                mutation_type=mutation_type,
+                key=pb2.Key(packed=self._full_key(key).pack()),
+                param=param,
+            )
+        )
+
+    def add(self, key: Key, delta: int) -> None:
+        """Atomically add *delta* to the 8-byte little-endian integer at *key*.
+
+        If *key* does not exist it is treated as zero.  Use a negative *delta*
+        to decrement.
+        """
+        self._mutate(1, key, delta.to_bytes(8, "little", signed=True))
+
+    def bit_and(self, key: Key, mask: bytes | Value) -> None:
+        """Atomically bitwise-AND the value at *key* with *mask*."""
+        self._mutate(2, key, mask.value if isinstance(mask, Value) else bytes(mask))
+
+    def bit_or(self, key: Key, operand: bytes | Value) -> None:
+        """Atomically bitwise-OR the value at *key* with *operand*."""
+        self._mutate(3, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def bit_xor(self, key: Key, operand: bytes | Value) -> None:
+        """Atomically bitwise-XOR the value at *key* with *operand*."""
+        self._mutate(4, key, operand.value if isinstance(operand, Value) else bytes(operand))
+
+    def append_if_fits(self, key: Key, suffix: bytes | Value) -> None:
+        """Atomically append *suffix* to the value at *key* if the result fits."""
+        self._mutate(5, key, suffix.value if isinstance(suffix, Value) else bytes(suffix))
+
+    def atomic_max(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the lexicographic max of its value and *candidate*."""
+        self._mutate(6, key, candidate.value if isinstance(candidate, Value) else bytes(candidate))
+
+    def atomic_min(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the lexicographic min of its value and *candidate*."""
+        self._mutate(7, key, candidate.value if isinstance(candidate, Value) else bytes(candidate))
+
+    def set_versionstamped_key(self, key: Key, value: bytes | Value) -> None:
+        """Set *key* (which contains a 10-byte versionstamp placeholder) to *value*.
+
+        The key must contain 10 zero bytes as a placeholder followed by a
+        4-byte little-endian offset indicating the placeholder position.
+        FDB fills in the actual versionstamp at commit time.
+        """
+        self._mutate(8, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def set_versionstamped_value(self, key: Key, value: bytes | Value) -> None:
+        """Set *key* to *value* (which contains a 10-byte versionstamp placeholder).
+
+        The value must contain 10 zero bytes as a placeholder followed by a
+        4-byte little-endian offset.  FDB fills in the versionstamp at commit.
+        """
+        self._mutate(9, key, value.value if isinstance(value, Value) else bytes(value))
+
+    def byte_max(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the byte-wise max of its value and *candidate*."""
+        self._mutate(11, key, candidate.value if isinstance(candidate, Value) else bytes(candidate))
+
+    def byte_min(self, key: Key, candidate: bytes | Value) -> None:
+        """Atomically set *key* to the byte-wise min of its value and *candidate*."""
+        self._mutate(10, key, candidate.value if isinstance(candidate, Value) else bytes(candidate))
+
+    def compare_and_clear(self, key: Key, expected: bytes | Value) -> None:
+        """Clear *key* if its current value equals *expected*; otherwise no-op."""
+        self._mutate(12, key, expected.value if isinstance(expected, Value) else bytes(expected))
+
     def clear_range(self, low: Key, high: Key) -> None:
         """Atomically delete all keys in the range ``[low, high)``.
 
