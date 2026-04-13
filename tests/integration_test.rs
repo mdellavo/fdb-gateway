@@ -129,7 +129,9 @@ async fn test_set_get_roundtrip() {
 
     // Write in a transaction
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -151,7 +153,9 @@ async fn test_set_get_roundtrip() {
 
     // Read in a new transaction
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -183,7 +187,9 @@ async fn test_missing_key_returns_none() {
     let key = test_key(b"\x01missing");
 
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -216,7 +222,9 @@ async fn test_rollback_discards_writes() {
 
     // Write and then rollback
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -238,7 +246,9 @@ async fn test_rollback_discards_writes() {
 
     // Verify key is absent
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -270,7 +280,9 @@ async fn test_delete() {
 
     // Write
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -292,7 +304,9 @@ async fn test_delete() {
 
     // Delete
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -311,7 +325,9 @@ async fn test_delete() {
 
     // Verify gone
     let txn_id3 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -344,7 +360,9 @@ async fn test_get_range_streaming() {
 
     // Write 50 keys: prefix + [i as u8]
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -377,7 +395,9 @@ async fn test_get_range_streaming() {
     high.push(0xFF);
 
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -422,7 +442,9 @@ async fn test_get_range_with_limit() {
 
     // Write 20 keys
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -454,7 +476,9 @@ async fn test_get_range_with_limit() {
     high.push(0xFF);
 
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -495,7 +519,9 @@ async fn test_get_range_descending() {
 
     // Write 10 keys
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -527,7 +553,9 @@ async fn test_get_range_descending() {
     high.push(0xFF);
 
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -575,7 +603,9 @@ async fn test_batch_get() {
 
     // Write k1 and k2
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -603,7 +633,9 @@ async fn test_batch_get() {
 
     // Batch get including a missing key
     let txn_id2 = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -647,7 +679,9 @@ async fn test_reaper_evicts_expired_transaction() {
     let mut c = make_client(&addr).await;
 
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -673,7 +707,9 @@ async fn test_reaper_commit_returns_not_found() {
     let mut c = make_client(&addr).await;
 
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -697,7 +733,9 @@ async fn test_reaper_leaves_fresh_transactions_alone() {
     let mut c = make_client(&addr).await;
 
     let txn_id = c
-        .begin_transaction(BeginTransactionRequest {})
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
         .await
         .unwrap()
         .into_inner()
@@ -728,7 +766,9 @@ async fn test_reaper_evicts_multiple_expired_transactions() {
     let mut ids = Vec::new();
     for _ in 0..3 {
         let txn_id = c
-            .begin_transaction(BeginTransactionRequest {})
+            .begin_transaction(BeginTransactionRequest {
+                tenant_name: String::new(),
+            })
             .await
             .unwrap()
             .into_inner()

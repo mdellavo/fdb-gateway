@@ -99,7 +99,9 @@ impl AsyncFdbGatewayClient {
         let resp = self
             .stub
             .clone()
-            .begin_transaction(BeginTransactionRequest {})
+            .begin_transaction(BeginTransactionRequest {
+                tenant_name: String::new(),
+            })
             .await?
             .into_inner();
         Ok(AsyncTransaction::new(
@@ -133,7 +135,69 @@ impl AsyncFdbGatewayClient {
         let resp = self
             .stub
             .clone()
-            .begin_transaction(BeginTransactionRequest {})
+            .begin_transaction(BeginTransactionRequest {
+                tenant_name: String::new(),
+            })
+            .await?
+            .into_inner();
+        Ok(AsyncTransaction::new_with_prefix(
+            self.stub.clone(),
+            resp.transaction_id,
+            prefix.into_bytes(),
+        ))
+    }
+
+    /// Open a new server-side FDB transaction scoped to an FDB tenant.
+    ///
+    /// The tenant must exist in the FDB cluster before this call; the gateway
+    /// opens the tenant handle and creates the transaction inside it. All reads
+    /// and writes are isolated to the tenant's keyspace.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example() -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
+    ///
+    /// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+    ///
+    /// // "myapp" tenant must already exist in the FDB cluster
+    /// let mut tr = client.begin_with_tenant("myapp").await?;
+    /// tr.set(&[(Key::from_tuple(("k",)), Value::from("v"))]).await?;
+    /// tr.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn begin_with_tenant(&self, tenant: &str) -> Result<AsyncTransaction> {
+        let resp = self
+            .stub
+            .clone()
+            .begin_transaction(BeginTransactionRequest {
+                tenant_name: tenant.to_owned(),
+            })
+            .await?
+            .into_inner();
+        Ok(AsyncTransaction::new(
+            self.stub.clone(),
+            resp.transaction_id,
+        ))
+    }
+
+    /// Open a tenant-scoped transaction with a keyspace prefix.
+    ///
+    /// Combines tenant isolation with prefix scoping: all key operations are
+    /// both scoped to the FDB tenant and automatically prefixed.
+    pub async fn begin_with_prefix_and_tenant(
+        &self,
+        prefix: Key,
+        tenant: &str,
+    ) -> Result<AsyncTransaction> {
+        let resp = self
+            .stub
+            .clone()
+            .begin_transaction(BeginTransactionRequest {
+                tenant_name: tenant.to_owned(),
+            })
             .await?
             .into_inner();
         Ok(AsyncTransaction::new_with_prefix(

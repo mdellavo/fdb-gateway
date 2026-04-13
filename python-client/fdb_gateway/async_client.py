@@ -46,7 +46,9 @@ class AsyncFdbGatewayClient:
         resp = await self._stub.Ping(pb2.PingRequest(sent_at=sent_at))
         return time.perf_counter() - resp.sent_at
 
-    async def start_transaction(self, *, prefix=None) -> AsyncTransaction:
+    async def start_transaction(
+        self, *, prefix=None, tenant: str | None = None
+    ) -> AsyncTransaction:
         """Open a new server-side FDB transaction.
 
         Pass ``prefix`` to scope all key operations to a keyspace::
@@ -54,8 +56,15 @@ class AsyncFdbGatewayClient:
             async with await client.start_transaction(prefix="users") as tr:
                 await tr.set([(Key([42, "name"]), Value(b"Alice"))])
                 # stored as Key(["users", 42, "name"])
+
+        Pass ``tenant`` to open a transaction scoped to an FDB tenant::
+
+            async with await client.start_transaction(tenant="myapp") as tr:
+                await tr.set([(Key(["k"]), Value(b"v"))])
         """
-        resp = await self._stub.BeginTransaction(pb2.BeginTransactionRequest())
+        resp = await self._stub.BeginTransaction(
+            pb2.BeginTransactionRequest(tenant_name=tenant or "")
+        )
         return AsyncTransaction(self._stub, resp.transaction_id, prefix=prefix)
 
     def pipeline(self) -> AsyncPipeline:

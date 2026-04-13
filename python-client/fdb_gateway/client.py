@@ -50,7 +50,7 @@ class FdbGatewayClient:
         resp = self._stub.Ping(pb2.PingRequest(sent_at=sent_at))
         return time.perf_counter() - resp.sent_at
 
-    def start_transaction(self, *, prefix=None) -> Transaction:
+    def start_transaction(self, *, prefix=None, tenant: str | None = None) -> Transaction:
         """Open a new server-side FDB transaction.
 
         Pass ``prefix`` to scope all key operations to a keyspace::
@@ -58,8 +58,13 @@ class FdbGatewayClient:
             with client.start_transaction(prefix="users") as tr:
                 tr.set([(Key([42, "name"]), Value(b"Alice"))])
                 # stored as Key(["users", 42, "name"])
+
+        Pass ``tenant`` to open a transaction scoped to an FDB tenant::
+
+            with client.start_transaction(tenant="myapp") as tr:
+                tr.set([(Key(["k"]), Value(b"v"))])
         """
-        resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest())
+        resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest(tenant_name=tenant or ""))
         return Transaction(self._stub, resp.transaction_id, prefix=prefix)
 
     def pipeline(self) -> Pipeline:

@@ -174,7 +174,15 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
-            let trx = self.db.create_trx().map_err(|e| {
+            let req = request.into_inner();
+            let trx = if req.tenant_name.is_empty() {
+                self.db.create_trx()
+            } else {
+                self.db
+                    .open_tenant(req.tenant_name.as_bytes())
+                    .and_then(|t| t.create_trx())
+            }
+            .map_err(|e| {
                 self.metrics
                     .fdb_errors
                     .with_label_values(&["begin_transaction"])

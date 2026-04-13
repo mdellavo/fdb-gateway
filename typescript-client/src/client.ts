@@ -179,12 +179,15 @@ export class FdbGatewayClient {
    * await tr.commit();
    * ```
    */
-  begin(opts?: { prefix?: Key }): Promise<Transaction> {
+  begin(opts?: { prefix?: Key; tenant?: string }): Promise<Transaction> {
     return new Promise((resolve, reject) => {
-      this.stub.beginTransaction(BeginTransactionRequest.create({}), (err, response) => {
-        if (err) return reject(err);
-        resolve(new Transaction(this.stub, response.transactionId, opts?.prefix?.packed));
-      });
+      this.stub.beginTransaction(
+        BeginTransactionRequest.create({ tenantName: opts?.tenant ?? "" }),
+        (err, response) => {
+          if (err) return reject(err);
+          resolve(new Transaction(this.stub, response.transactionId, opts?.prefix?.packed));
+        },
+      );
     });
   }
 

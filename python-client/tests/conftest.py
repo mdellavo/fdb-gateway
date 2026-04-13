@@ -41,18 +41,34 @@ def _wait_for_port(host: str, port: int, timeout: float = 90.0) -> None:
 
 
 @pytest.fixture(scope="session")
-def gateway_address():
+def compose():
     """
-    Start the full stack via docker-compose and yield the gateway gRPC address.
+    Start the full stack via docker-compose and yield the DockerCompose object.
 
     Requires ``docker-compose build`` to have been run at least once so that
     the gateway image exists.
     """
-    with DockerCompose(str(PROJECT_ROOT)) as compose:
-        host = compose.get_service_host("gateway", GATEWAY_PORT)
-        port = int(compose.get_service_port("gateway", GATEWAY_PORT))
-        _wait_for_port(host, port)
-        yield f"{host}:{port}"
+    with DockerCompose(str(PROJECT_ROOT)) as dc:
+        yield dc
+
+
+@pytest.fixture(scope="session")
+def gateway_address(compose: DockerCompose):
+    """Yield the gateway gRPC address once the stack is ready."""
+    host = compose.get_service_host("gateway", GATEWAY_PORT)
+    port = int(compose.get_service_port("gateway", GATEWAY_PORT))
+    _wait_for_port(host, port)
+    return f"{host}:{port}"
+
+
+def create_fdb_tenant(compose: DockerCompose, name: str) -> None:
+    """Create an FDB tenant via fdbcli. Tenant mode is enabled at cluster init."""
+    _, stderr, rc = compose.exec_in_container(
+        ["fdbcli", "--exec", f"tenant create {name}"],
+        service_name="fdb",
+    )
+    if rc != 0:
+        raise RuntimeError(f"fdbcli tenant create {name} failed (rc={rc}): {stderr}")
 
 
 @pytest.fixture(scope="session")

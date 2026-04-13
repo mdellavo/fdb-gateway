@@ -10,4 +10,6 @@ done
 
 echo "Configuring FDB cluster..."
 fdbcli --exec "configure new single ssd" 2>/dev/null || echo "Already configured"
+echo "Enabling tenant mode..."
+fdbcli --exec "configure tenant_mode=optional_experimental" 2>/dev/null || echo "Tenant mode already set"
 echo "FDB cluster ready."

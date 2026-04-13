@@ -24,7 +24,7 @@ tokio              = { version = "1",    features = ["full"] }
 tonic              = { version = "0.12", features = ["transport", "tls"] }
 prost              = "0.13"
 prost-types        = "0.13"
-foundationdb       = { version = "0.9",  features = ["fdb-7_3"] }
+foundationdb       = { version = "0.9",  features = ["fdb-7_3", "tenant-experimental"] }
 bytes              = "1"
 futures            = "0.3"
 tokio-stream       = "0.1"

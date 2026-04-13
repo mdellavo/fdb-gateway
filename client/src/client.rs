@@ -96,6 +96,34 @@ impl FdbGatewayClient {
         })
     }
 
+    /// Open a new server-side FDB transaction scoped to an FDB tenant.
+    ///
+    /// See [`AsyncFdbGatewayClient::begin_with_tenant`] for full documentation.
+    pub fn begin_with_tenant(&self, tenant: &str) -> Result<Transaction> {
+        let tr = self.rt.block_on(self.inner.begin_with_tenant(tenant))?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Open a tenant-scoped transaction with a keyspace prefix.
+    ///
+    /// See [`AsyncFdbGatewayClient::begin_with_prefix_and_tenant`] for full documentation.
+    pub fn begin_with_prefix_and_tenant(
+        &self,
+        prefix: crate::Key,
+        tenant: &str,
+    ) -> Result<Transaction> {
+        let tr = self
+            .rt
+            .block_on(self.inner.begin_with_prefix_and_tenant(prefix, tenant))?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
     /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.
     ///
     /// Call [`PipelineBuilder`] methods to add commands, then call

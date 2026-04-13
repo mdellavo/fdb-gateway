@@ -155,6 +155,8 @@ export interface KeyResult {
 }
 
 export interface BeginTransactionRequest {
+  /** empty = root keyspace; non-empty = FDB tenant-scoped transaction */
+  tenantName: string;
 }
 
 export interface BeginTransactionResponse {
@@ -578,11 +580,14 @@ export const KeyResult: MessageFns<KeyResult> = {
 };
 
 function createBaseBeginTransactionRequest(): BeginTransactionRequest {
-  return {};
+  return { tenantName: "" };
 }
 
 export const BeginTransactionRequest: MessageFns<BeginTransactionRequest> = {
-  encode(_: BeginTransactionRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+  encode(message: BeginTransactionRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.tenantName !== "") {
+      writer.uint32(10).string(message.tenantName);
+    }
     return writer;
   },
 
@@ -593,6 +598,14 @@ export const BeginTransactionRequest: MessageFns<BeginTransactionRequest> = {
     while (reader.pos < end) {
       const tag = reader.uint32();
       switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.tenantName = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -602,20 +615,30 @@ export const BeginTransactionRequest: MessageFns<BeginTransactionRequest> = {
     return message;
   },
 
-  fromJSON(_: any): BeginTransactionRequest {
-    return {};
+  fromJSON(object: any): BeginTransactionRequest {
+    return {
+      tenantName: isSet(object.tenantName)
+        ? globalThis.String(object.tenantName)
+        : isSet(object.tenant_name)
+        ? globalThis.String(object.tenant_name)
+        : "",
+    };
   },
 
-  toJSON(_: BeginTransactionRequest): unknown {
+  toJSON(message: BeginTransactionRequest): unknown {
     const obj: any = {};
+    if (message.tenantName !== "") {
+      obj.tenantName = message.tenantName;
+    }
     return obj;
   },
 
   create<I extends Exact<DeepPartial<BeginTransactionRequest>, I>>(base?: I): BeginTransactionRequest {
     return BeginTransactionRequest.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<BeginTransactionRequest>, I>>(_: I): BeginTransactionRequest {
+  fromPartial<I extends Exact<DeepPartial<BeginTransactionRequest>, I>>(object: I): BeginTransactionRequest {
     const message = createBaseBeginTransactionRequest();
+    message.tenantName = object.tenantName ?? "";
     return message;
   },
 };

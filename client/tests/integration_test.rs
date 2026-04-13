@@ -1431,3 +1431,94 @@ async fn sync_get_mapped_range() {
     .await
     .unwrap();
 }
+
+// ── Tenant tests ─────────────────────────────────────────────────────────────
+
+/// Create an FDB tenant via fdbcli. Tenant mode is enabled at cluster init.
+fn create_fdb_tenant(name: &str) {
+    let status = std::process::Command::new("fdbcli")
+        .args(["--exec", &format!("tenant create {name}")])
+        .status()
+        .expect("fdbcli not found — tenant tests must run inside Docker");
+    assert!(status.success(), "fdbcli tenant create {name} failed");
+}
+
+#[tokio::test]
+async fn async_tenant_set_get() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let tenant = format!("test-tenant-{}", Uuid::new_v4().simple());
+    create_fdb_tenant(&tenant);
+
+    let k = Key::from_tuple(("tenant-key",));
+    let v = Value::from("tenant-value");
+
+    // Write inside tenant
+    let mut tr = client.begin_with_tenant(&tenant).await.unwrap();
+    tr.set(&[(k.clone(), v.clone())]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Read back inside tenant
+    let mut tr = client.begin_with_tenant(&tenant).await.unwrap();
+    let vals = tr.get(&[k.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(vals[0], Some(v.clone()), "tenant read-back failed");
+
+    // Same key in root keyspace must be absent (tenant isolation)
+    let mut tr = client.begin().await.unwrap();
+    let root_vals = tr.get(&[k.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(root_vals[0], None, "key leaked into root keyspace");
+}
+
+#[tokio::test]
+async fn async_tenant_isolation() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let tenant_a = format!("test-tenant-a-{}", Uuid::new_v4().simple());
+    let tenant_b = format!("test-tenant-b-{}", Uuid::new_v4().simple());
+    create_fdb_tenant(&tenant_a);
+    create_fdb_tenant(&tenant_b);
+
+    let k = Key::from_tuple(("shared-key",));
+    let v_a = Value::from("value-from-a");
+
+    // Write in tenant A
+    let mut tr = client.begin_with_tenant(&tenant_a).await.unwrap();
+    tr.set(&[(k.clone(), v_a.clone())]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Must not be visible from tenant B
+    let mut tr = client.begin_with_tenant(&tenant_b).await.unwrap();
+    let vals = tr.get(&[k.clone()]).await.unwrap();
+    tr.commit().await.unwrap();
+    assert_eq!(vals[0], None, "key from tenant A leaked into tenant B");
+}
+
+#[tokio::test]
+async fn sync_tenant_set_get() {
+    let addr = start_server().await;
+    tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr}")).unwrap();
+        let tenant = format!("test-tenant-sync-{}", Uuid::new_v4().simple());
+        create_fdb_tenant(&tenant);
+
+        let k = Key::from_tuple(("sync-tenant-key",));
+        let v = Value::from("sync-tenant-value");
+
+        let mut tr = client.begin_with_tenant(&tenant).unwrap();
+        tr.set(&[(k.clone(), v.clone())]).unwrap();
+        tr.commit().unwrap();
+
+        let mut tr = client.begin_with_tenant(&tenant).unwrap();
+        let vals = tr.get(&[k.clone()]).unwrap();
+        tr.commit().unwrap();
+        assert_eq!(vals[0], Some(v));
+    })
+    .await
+    .unwrap();
+}
