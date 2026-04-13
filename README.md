@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, per-transaction metrics, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, key watches, per-transaction metrics, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -256,6 +256,27 @@ const client = FdbGatewayClient.connect("localhost:50051", {
 const latencyMs = await client.ping();
 console.log(`gateway latency: ${latencyMs.toFixed(1)} ms`);
 ```
+
+**`watch(key)`** — resolve when the watched key changes in FDB (eliminates polling):
+
+```typescript
+// Wait indefinitely for the key to change
+await client.watch(Key.pack("flag"));
+// key has changed — re-read it
+
+// Cancel by racing with a timeout
+await Promise.race([
+  client.watch(Key.pack("flag")),
+  new Promise((_, reject) =>
+    setTimeout(() => reject(new Error("timeout")), 30_000),
+  ),
+]);
+
+// Tenant-scoped watch
+await client.watch(Key.pack("flag"), { tenant: "myapp" });
+```
+
+The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
 
 ### Python
 
@@ -546,6 +567,43 @@ with FdbGatewayClient("localhost:50051") as client:
     latency = client.ping()   # returns round-trip time in seconds
     print(f"gateway latency: {latency * 1000:.1f} ms")
 ```
+
+**`watch(key)`** — block until the watched key changes in FDB (eliminates polling):
+
+```python
+import threading
+
+client = FdbGatewayClient("localhost:50051")
+
+# Blocking watch — returns when the key is set, cleared, or overwritten
+client.watch(Key(["flag"]))
+
+# Background watch with a timeout
+fired = threading.Event()
+
+def do_watch():
+    client.watch(Key(["flag"]))
+    fired.set()
+
+t = threading.Thread(target=do_watch, daemon=True)
+t.start()
+fired.wait(timeout=30)   # False → timed out, True → key changed
+
+# Tenant-scoped watch
+client.watch(Key(["flag"]), tenant="myapp")
+```
+
+Async variant:
+
+```python
+import asyncio
+
+async with AsyncFdbGatewayClient("localhost:50051") as ac:
+    # Cancel by racing with asyncio.wait_for
+    await asyncio.wait_for(ac.watch(Key(["flag"])), timeout=30)
+```
+
+The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
 
 ### Rust
 
@@ -855,6 +913,27 @@ println!("gateway latency: {:.1} ms", latency.as_secs_f64() * 1000.0);
 ```
 
 The sync client exposes the same method synchronously: `client.ping() -> Result<Duration>`.
+
+**`watch(key)`** — resolve when the watched key changes in FDB (eliminates polling):
+
+```rust
+// Async — awaits until the key is set, cleared, or overwritten
+client.watch(Key::from_tuple(("flag",))).await?;
+// key has changed — re-read it
+
+// With tenant
+client.watch_with_tenant(Key::from_tuple(("flag",)), "myapp").await?;
+
+// Cancel by racing with a timeout
+tokio::time::timeout(
+    std::time::Duration::from_secs(30),
+    client.watch(Key::from_tuple(("flag",))),
+).await??;
+```
+
+The sync client exposes the same methods: `client.watch(key) -> Result<()>` and `client.watch_with_tenant(key, tenant) -> Result<()>`.
+
+The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
 
 ## Development
 
@@ -1200,7 +1279,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 ## Roadmap
 
 ### Transactions & API
-- [ ] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
+- [x] **Watch keys** — streaming RPC that resolves when a watched key changes, eliminating polling
 - [x] **Atomic mutations** — 12 named ops (`add`, `bit_and/or/xor`, `compare_and_clear`, `set_versionstamped_key/value`, etc.) via a `Mutate` RPC and pipeline command
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
