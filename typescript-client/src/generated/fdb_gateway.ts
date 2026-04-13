@@ -176,6 +176,20 @@ export interface RollbackRequest {
   transactionId: string;
 }
 
+/** --- Read-version pinning --- */
+export interface GetReadVersionRequest {
+  transactionId: string;
+}
+
+export interface GetReadVersionResponse {
+  version: number;
+}
+
+export interface SetReadVersionRequest {
+  transactionId: string;
+  version: number;
+}
+
 export interface PingRequest {
   sentAt: number;
 }
@@ -913,6 +927,208 @@ export const RollbackRequest: MessageFns<RollbackRequest> = {
   fromPartial<I extends Exact<DeepPartial<RollbackRequest>, I>>(object: I): RollbackRequest {
     const message = createBaseRollbackRequest();
     message.transactionId = object.transactionId ?? "";
+    return message;
+  },
+};
+
+function createBaseGetReadVersionRequest(): GetReadVersionRequest {
+  return { transactionId: "" };
+}
+
+export const GetReadVersionRequest: MessageFns<GetReadVersionRequest> = {
+  encode(message: GetReadVersionRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.transactionId !== "") {
+      writer.uint32(10).string(message.transactionId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetReadVersionRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetReadVersionRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.transactionId = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetReadVersionRequest {
+    return {
+      transactionId: isSet(object.transactionId)
+        ? globalThis.String(object.transactionId)
+        : isSet(object.transaction_id)
+        ? globalThis.String(object.transaction_id)
+        : "",
+    };
+  },
+
+  toJSON(message: GetReadVersionRequest): unknown {
+    const obj: any = {};
+    if (message.transactionId !== "") {
+      obj.transactionId = message.transactionId;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetReadVersionRequest>, I>>(base?: I): GetReadVersionRequest {
+    return GetReadVersionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetReadVersionRequest>, I>>(object: I): GetReadVersionRequest {
+    const message = createBaseGetReadVersionRequest();
+    message.transactionId = object.transactionId ?? "";
+    return message;
+  },
+};
+
+function createBaseGetReadVersionResponse(): GetReadVersionResponse {
+  return { version: 0 };
+}
+
+export const GetReadVersionResponse: MessageFns<GetReadVersionResponse> = {
+  encode(message: GetReadVersionResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.version !== 0) {
+      writer.uint32(8).int64(message.version);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetReadVersionResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetReadVersionResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.version = longToNumber(reader.int64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetReadVersionResponse {
+    return { version: isSet(object.version) ? globalThis.Number(object.version) : 0 };
+  },
+
+  toJSON(message: GetReadVersionResponse): unknown {
+    const obj: any = {};
+    if (message.version !== 0) {
+      obj.version = Math.round(message.version);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetReadVersionResponse>, I>>(base?: I): GetReadVersionResponse {
+    return GetReadVersionResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetReadVersionResponse>, I>>(object: I): GetReadVersionResponse {
+    const message = createBaseGetReadVersionResponse();
+    message.version = object.version ?? 0;
+    return message;
+  },
+};
+
+function createBaseSetReadVersionRequest(): SetReadVersionRequest {
+  return { transactionId: "", version: 0 };
+}
+
+export const SetReadVersionRequest: MessageFns<SetReadVersionRequest> = {
+  encode(message: SetReadVersionRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.transactionId !== "") {
+      writer.uint32(10).string(message.transactionId);
+    }
+    if (message.version !== 0) {
+      writer.uint32(16).int64(message.version);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): SetReadVersionRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseSetReadVersionRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.transactionId = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.version = longToNumber(reader.int64());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): SetReadVersionRequest {
+    return {
+      transactionId: isSet(object.transactionId)
+        ? globalThis.String(object.transactionId)
+        : isSet(object.transaction_id)
+        ? globalThis.String(object.transaction_id)
+        : "",
+      version: isSet(object.version) ? globalThis.Number(object.version) : 0,
+    };
+  },
+
+  toJSON(message: SetReadVersionRequest): unknown {
+    const obj: any = {};
+    if (message.transactionId !== "") {
+      obj.transactionId = message.transactionId;
+    }
+    if (message.version !== 0) {
+      obj.version = Math.round(message.version);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SetReadVersionRequest>, I>>(base?: I): SetReadVersionRequest {
+    return SetReadVersionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SetReadVersionRequest>, I>>(object: I): SetReadVersionRequest {
+    const message = createBaseSetReadVersionRequest();
+    message.transactionId = object.transactionId ?? "";
+    message.version = object.version ?? 0;
     return message;
   },
 };
@@ -3562,6 +3778,27 @@ export const FdbGatewayService = {
     responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
     responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
   },
+  getReadVersion: {
+    path: "/fdb_gateway.v1.FdbGateway/GetReadVersion" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: GetReadVersionRequest): Buffer =>
+      Buffer.from(GetReadVersionRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): GetReadVersionRequest => GetReadVersionRequest.decode(value),
+    responseSerialize: (value: GetReadVersionResponse): Buffer =>
+      Buffer.from(GetReadVersionResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): GetReadVersionResponse => GetReadVersionResponse.decode(value),
+  },
+  setReadVersion: {
+    path: "/fdb_gateway.v1.FdbGateway/SetReadVersion" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: SetReadVersionRequest): Buffer =>
+      Buffer.from(SetReadVersionRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): SetReadVersionRequest => SetReadVersionRequest.decode(value),
+    responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
+    responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
+  },
   get: {
     path: "/fdb_gateway.v1.FdbGateway/Get" as const,
     requestStream: false as const,
@@ -3660,6 +3897,8 @@ export interface FdbGatewayServer extends UntypedServiceImplementation {
   beginTransaction: handleUnaryCall<BeginTransactionRequest, BeginTransactionResponse>;
   commit: handleUnaryCall<CommitRequest, CommitResponse>;
   rollback: handleUnaryCall<RollbackRequest, Empty>;
+  getReadVersion: handleUnaryCall<GetReadVersionRequest, GetReadVersionResponse>;
+  setReadVersion: handleUnaryCall<SetReadVersionRequest, Empty>;
   get: handleUnaryCall<GetRequest, GetResponse>;
   set: handleUnaryCall<SetRequest, Empty>;
   delete: handleUnaryCall<DeleteRequest, Empty>;
@@ -3729,6 +3968,36 @@ export interface FdbGatewayClient extends Client {
   ): ClientUnaryCall;
   rollback(
     request: RollbackRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  getReadVersion(
+    request: GetReadVersionRequest,
+    callback: (error: ServiceError | null, response: GetReadVersionResponse) => void,
+  ): ClientUnaryCall;
+  getReadVersion(
+    request: GetReadVersionRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: GetReadVersionResponse) => void,
+  ): ClientUnaryCall;
+  getReadVersion(
+    request: GetReadVersionRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: GetReadVersionResponse) => void,
+  ): ClientUnaryCall;
+  setReadVersion(
+    request: SetReadVersionRequest,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  setReadVersion(
+    request: SetReadVersionRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: Empty) => void,
+  ): ClientUnaryCall;
+  setReadVersion(
+    request: SetReadVersionRequest,
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: Empty) => void,
@@ -3869,6 +4138,17 @@ export type DeepPartial<T> = T extends Builtin ? T
 type KeysOfUnion<T> = T extends T ? keyof T : never;
 export type Exact<P, I extends P> = P extends Builtin ? P
   : P & { [K in keyof P]: Exact<P[K], I[K]> } & { [K in Exclude<keyof I, KeysOfUnion<P>>]: never };
+
+function longToNumber(int64: { toString(): string }): number {
+  const num = globalThis.Number(int64.toString());
+  if (num > globalThis.Number.MAX_SAFE_INTEGER) {
+    throw new globalThis.Error("Value is larger than Number.MAX_SAFE_INTEGER");
+  }
+  if (num < globalThis.Number.MIN_SAFE_INTEGER) {
+    throw new globalThis.Error("Value is smaller than Number.MIN_SAFE_INTEGER");
+  }
+  return num;
+}
 
 function isSet(value: any): boolean {
   return value !== null && value !== undefined;

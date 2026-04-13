@@ -397,6 +397,21 @@ class Transaction:
                     mapped=mapped,
                 )
 
+    # ---- Read-version pinning ----
+
+    def get_read_version(self) -> int:
+        """Return the read version for this transaction, fetching from the sequencer if needed."""
+        self._check()
+        resp = self._stub.GetReadVersion(pb2.GetReadVersionRequest(transaction_id=self._id))
+        return resp.version
+
+    def set_read_version(self, version: int) -> None:
+        """Pin this transaction to *version*, bypassing the FDB sequencer."""
+        self._check()
+        self._stub.SetReadVersion(
+            pb2.SetReadVersionRequest(transaction_id=self._id, version=version)
+        )
+
     # ---- Lifecycle ----
 
     def commit(self) -> TransactionMetrics:

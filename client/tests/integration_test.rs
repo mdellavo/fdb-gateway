@@ -1734,3 +1734,59 @@ async fn pipeline_explicit_commit_has_versionstamp() {
         panic!("last result should be Commit");
     }
 }
+
+// ── Read-version pinning ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn get_read_version_returns_positive() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let version = tr.get_read_version().await.unwrap();
+    tr.rollback().await.unwrap();
+
+    assert!(
+        version > 0,
+        "read version should be positive, got {version}"
+    );
+}
+
+#[tokio::test]
+async fn set_read_version_pins_snapshot() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = Key::from(prefix());
+
+    // Write "v1" so the key exists.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), Value::from("v1"))]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Capture a read version *after* v1 is committed.
+    let mut tr1 = client.begin().await.unwrap();
+    let pinned = tr1.get_read_version().await.unwrap();
+    tr1.rollback().await.unwrap();
+
+    // Overwrite with "v2" in a new committed transaction.
+    let mut tr2 = client.begin().await.unwrap();
+    tr2.set(&[(key.clone(), Value::from("v2"))]).await.unwrap();
+    tr2.commit().await.unwrap();
+
+    // A transaction pinned to the old version should still see "v1".
+    let mut tr3 = client.begin().await.unwrap();
+    tr3.set_read_version(pinned).await.unwrap();
+    let results = tr3.get(&[key.clone()]).await.unwrap();
+    tr3.rollback().await.unwrap();
+
+    assert_eq!(
+        results[0],
+        Some(Value::from("v1")),
+        "pinned transaction should see v1, not v2"
+    );
+}

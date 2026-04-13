@@ -313,6 +313,32 @@ impl Transaction {
         })
     }
 
+    // ── Read-version pinning ─────────────────────────────────────────────────
+
+    /// Return the read version for this transaction.
+    ///
+    /// See [`AsyncTransaction::get_read_version`](crate::AsyncTransaction::get_read_version).
+    pub fn get_read_version(&mut self) -> Result<i64> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .get_read_version(),
+        )
+    }
+
+    /// Pin this transaction to a specific read version.
+    ///
+    /// See [`AsyncTransaction::set_read_version`](crate::AsyncTransaction::set_read_version).
+    pub fn set_read_version(&mut self, version: i64) -> Result<()> {
+        self.rt.block_on(
+            self.inner
+                .as_mut()
+                .expect("transaction already consumed")
+                .set_read_version(version),
+        )
+    }
+
     /// Commit the transaction. Consumes `self` to prevent further use.
     ///
     /// Returns [`TransactionMetrics`] with per-transaction read/write counts

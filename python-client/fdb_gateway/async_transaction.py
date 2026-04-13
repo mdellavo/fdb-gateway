@@ -315,6 +315,21 @@ class AsyncTransaction:
                     mapped=mapped,
                 )
 
+    # ---- Read-version pinning ----
+
+    async def get_read_version(self) -> int:
+        """Return the read version for this transaction, fetching from the sequencer if needed."""
+        self._check()
+        resp = await self._stub.GetReadVersion(pb2.GetReadVersionRequest(transaction_id=self._id))
+        return resp.version
+
+    async def set_read_version(self, version: int) -> None:
+        """Pin this transaction to *version*, bypassing the FDB sequencer."""
+        self._check()
+        await self._stub.SetReadVersion(
+            pb2.SetReadVersionRequest(transaction_id=self._id, version=version)
+        )
+
     # ---- Lifecycle ----
 
     async def commit(self) -> TransactionMetrics:

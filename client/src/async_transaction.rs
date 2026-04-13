@@ -10,8 +10,8 @@ use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
     self, ClearRangeRequest, CommitRequest, CommitResponse, DeleteRequest, GetMappedRangeRequest,
-    GetRangeRequest, GetRequest, KeyValue, MutateRequest, MutationType as ProtoMutationType,
-    RollbackRequest, SetRequest,
+    GetRangeRequest, GetReadVersionRequest, GetRequest, KeyValue, MutateRequest,
+    MutationType as ProtoMutationType, RollbackRequest, SetReadVersionRequest, SetRequest,
 };
 use crate::types::{strinc, Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};
 
@@ -612,6 +612,41 @@ impl AsyncTransaction {
                 .try_flatten(),
         );
         Ok(flat)
+    }
+
+    // ── Read-version pinning ─────────────────────────────────────────────────
+
+    /// Return the read version for this transaction.
+    ///
+    /// Forces a GRV fetch from the FDB sequencer if the read version has not
+    /// yet been obtained. The returned version can be passed to
+    /// [`set_read_version`](Self::set_read_version) on another transaction to
+    /// share a consistent snapshot.
+    pub async fn get_read_version(&mut self) -> Result<i64> {
+        let resp = self
+            .stub
+            .get_read_version(GetReadVersionRequest {
+                transaction_id: self.id.clone(),
+            })
+            .await?
+            .into_inner();
+        Ok(resp.version)
+    }
+
+    /// Pin this transaction to a specific read version.
+    ///
+    /// Bypasses the FDB sequencer — the transaction sees the database exactly
+    /// as it was at `version`. Pass a version obtained from
+    /// [`get_read_version`](Self::get_read_version) on another transaction to
+    /// share a consistent snapshot across multiple transactions.
+    pub async fn set_read_version(&mut self, version: i64) -> Result<()> {
+        self.stub
+            .set_read_version(SetReadVersionRequest {
+                transaction_id: self.id.clone(),
+                version,
+            })
+            .await?;
+        Ok(())
     }
 
     /// Commit the transaction. Consumes `self` to prevent further use.

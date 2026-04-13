@@ -30,6 +30,11 @@ message CommitResponse {
 }
 message RollbackRequest          { string transaction_id = 1; }
 
+// --- Read-version pinning ---
+message GetReadVersionRequest  { string transaction_id = 1; }
+message GetReadVersionResponse { int64  version        = 1; }
+message SetReadVersionRequest  { string transaction_id = 1; int64 version = 2; }
+
 // --- Ping ---
 
 message PingRequest  { double sent_at = 1; } // client perf_counter() value in seconds
@@ -204,6 +209,8 @@ service FdbGateway {
   rpc BeginTransaction (BeginTransactionRequest) returns (BeginTransactionResponse);
   rpc Commit           (CommitRequest)           returns (CommitResponse);
   rpc Rollback         (RollbackRequest)         returns (google.protobuf.Empty);
+  rpc GetReadVersion   (GetReadVersionRequest)   returns (GetReadVersionResponse);
+  rpc SetReadVersion   (SetReadVersionRequest)   returns (google.protobuf.Empty);
 
   rpc Get        (GetRequest)        returns (GetResponse);
   rpc Set        (SetRequest)        returns (google.protobuf.Empty);

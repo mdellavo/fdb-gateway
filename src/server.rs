@@ -18,10 +18,11 @@ use crate::proto::{
     pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
     BeginTransactionResponse, ClearRangeRequest, CommitRequest, CommitResponse, DeleteRequest,
     ExecutePipelineRequest, ExecutePipelineResponse, GetMappedRangePage, GetMappedRangeRequest,
-    GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key, KeyResult, KeyValue,
-    MappedKeyValue as ProtoMappedKeyValue, MutateRequest, MutationType as ProtoMutationType,
-    PingRequest, PingResponse, PipelineCommandResult, PipelineCommitResult, PipelineGetRangeResult,
-    PipelineGetResult, RollbackRequest, SetRequest, WatchRequest, WatchResponse,
+    GetRangePage, GetRangeRequest, GetReadVersionRequest, GetReadVersionResponse, GetRequest,
+    GetResponse, Key, KeyResult, KeyValue, MappedKeyValue as ProtoMappedKeyValue, MutateRequest,
+    MutationType as ProtoMutationType, PingRequest, PingResponse, PipelineCommandResult,
+    PipelineCommitResult, PipelineGetRangeResult, PipelineGetResult, RollbackRequest,
+    SetReadVersionRequest, SetRequest, WatchRequest, WatchResponse,
 };
 
 pub struct TxnState {
@@ -312,6 +313,82 @@ impl FdbGateway for GatewayServer {
                 Response::new(())
             });
         self.metrics.record_rpc("rollback", start, result.is_ok());
+        result
+    }
+
+    // ---- Read-version pinning ----
+
+    async fn get_read_version(
+        &self,
+        request: Request<GetReadVersionRequest>,
+    ) -> Result<Response<GetReadVersionResponse>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.get_read_version",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "GetReadVersion",
+            "db.system" = "foundationdb",
+            transaction_id = %req.transaction_id,
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
+            let guard = entry.lock().await;
+            let trx = guard
+                .trx
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+            let version = trx.get_read_version().await.map_err(|e| {
+                self.metrics
+                    .fdb_errors
+                    .with_label_values(&["get_read_version"])
+                    .inc();
+                Status::internal(e.to_string())
+            })?;
+            Ok(Response::new(GetReadVersionResponse { version }))
+        })
+        .await;
+        self.metrics
+            .record_rpc("get_read_version", start, result.is_ok());
+        result
+    }
+
+    async fn set_read_version(
+        &self,
+        request: Request<SetReadVersionRequest>,
+    ) -> Result<Response<()>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+        let span = tracing::info_span!(
+            "fdb.set_read_version",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "SetReadVersion",
+            "db.system" = "foundationdb",
+            transaction_id = %req.transaction_id,
+        );
+        span.set_parent(parent);
+        let _enter = span.enter();
+
+        let result = (async {
+            let entry = self.get_entry(&req.transaction_id)?;
+            let guard = entry.lock().await;
+            let trx = guard
+                .trx
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
+            trx.set_read_version(req.version);
+            Ok(Response::new(()))
+        })
+        .await;
+        self.metrics
+            .record_rpc("set_read_version", start, result.is_ok());
         result
     }
 

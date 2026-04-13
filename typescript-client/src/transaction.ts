@@ -11,12 +11,14 @@ import {
   DeleteRequest,
   GetMappedRangeRequest,
   GetRangeRequest,
+  GetReadVersionRequest,
   GetRequest,
   Key as ProtoKey,
   KeyValue,
   MutateRequest,
   MutationType as ProtoMutationType,
   RollbackRequest,
+  SetReadVersionRequest,
   SetRequest,
 } from "./generated/fdb_gateway";
 import { Key, Value, strinc } from "./types";
@@ -711,6 +713,51 @@ export class Transaction {
         };
       },
     };
+  }
+
+  // ── Read-version pinning ─────────────────────────────────────────────────
+
+  /**
+   * Return the read version for this transaction.
+   *
+   * Forces a GRV fetch from the FDB sequencer if the read version has not
+   * yet been obtained. The returned version can be passed to
+   * {@link setReadVersion} on another transaction to share a consistent
+   * snapshot.
+   */
+  getReadVersion(): Promise<number> {
+    const err = this.check();
+    if (err) return Promise.reject(err);
+    return new Promise((resolve, reject) => {
+      this.stub.getReadVersion(
+        GetReadVersionRequest.create({ transactionId: this.id }),
+        (err, response) => {
+          if (err) return reject(err);
+          resolve(response.version);
+        },
+      );
+    });
+  }
+
+  /**
+   * Pin this transaction to a specific read version.
+   *
+   * Bypasses the FDB sequencer — the transaction sees the database exactly as
+   * it was at `version`. Pass a version obtained from {@link getReadVersion}
+   * on another transaction to share a consistent snapshot.
+   */
+  setReadVersion(version: number): Promise<void> {
+    const err = this.check();
+    if (err) return Promise.reject(err);
+    return new Promise((resolve, reject) => {
+      this.stub.setReadVersion(
+        SetReadVersionRequest.create({ transactionId: this.id, version }),
+        (err) => {
+          if (err) return reject(err);
+          resolve();
+        },
+      );
+    });
   }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
