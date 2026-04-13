@@ -112,6 +112,20 @@ for await (const [key, val] of tr2.getRange(Key.pack(42), Key.pack(43))) {
 await tr2.commit();
 ```
 
+**FDB Tenants** — scope a transaction to an isolated FDB tenant (FDB 7.1+):
+
+```typescript
+// Tenant must already exist in the cluster
+const tr = await client.begin({ tenant: "myapp" });
+await tr.set([[Key.pack("k"), new Value("v")]]);
+await tr.commit();
+
+// Combine tenant isolation with keyspace prefix
+const tr2 = await client.begin({ prefix: Key.pack("users"), tenant: "myapp" });
+await tr2.set([[Key.pack(42, "name"), new Value("Alice")]]);
+await tr2.commit();
+```
+
 **`transactional` helper** — commits on success, rolls back on error, retries on FDB conflict:
 
 ```typescript
@@ -321,6 +335,20 @@ with client.start_transaction(prefix="users") as tr:
 with client.start_transaction(prefix=Key(["app", "v2"])) as tr:
     tr.set([(Key(["counter"]), Value(b"\x01"))])
 ```
+
+**FDB Tenants** — scope a transaction to an isolated FDB tenant (FDB 7.1+):
+
+```python
+# Tenant must already exist in the cluster
+with client.start_transaction(tenant="myapp") as tr:
+    tr.set([(Key(["k"]), Value(b"v"))])
+
+# Combine tenant isolation with keyspace prefix
+with client.start_transaction(prefix=Key(["users"]), tenant="myapp") as tr:
+    tr.set([(Key([42, "name"]), Value(b"Alice"))])
+```
+
+The async client supports the same parameter: `await client.start_transaction(tenant="myapp")`.
 
 **Pipeline** — bundle multiple operations into a single round-trip:
 
@@ -748,6 +776,22 @@ tr.commit().await?;
 
 The sync client exposes the same method: `client.begin_with_prefix(prefix: Key)`.
 
+**FDB Tenants** — scope a transaction to an isolated FDB tenant (FDB 7.1+):
+
+```rust
+// Tenant must already exist in the cluster (created via fdbcli "tenant create myapp")
+let mut tr = client.begin_with_tenant("myapp").await?;
+tr.set(&[(Key::from_tuple(("k",)), Value::from("v"))]).await?;
+tr.commit().await?;
+
+// Combine tenant isolation with keyspace prefix
+let mut tr = client.begin_with_prefix_and_tenant(Key::from_tuple(("users",)), "myapp").await?;
+tr.set(&[(Key::from_tuple((42i64,)), Value::from("Alice"))]).await?;
+tr.commit().await?;
+```
+
+The sync client exposes the same methods: `begin_with_tenant(tenant)` and `begin_with_prefix_and_tenant(prefix, tenant)`.
+
 **`transactional` helper** — retries on FDB conflict:
 
 ```rust
@@ -1160,7 +1204,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [x] **Atomic mutations** — 12 named ops (`add`, `bit_and/or/xor`, `compare_and_clear`, `set_versionstamped_key/value`, etc.) via a `Mutate` RPC and pipeline command
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
-- [ ] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
+- [x] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 - [ ] **Versionstamp read** — `GetVersionstamp` RPC to retrieve the committed versionstamp after a transaction; enables building monotonic event cursors
 - [ ] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
 
