@@ -206,6 +206,45 @@ docker compose --profile tracing up
 
 ---
 
+## Architecture
+
+### Core design
+
+**Server-side stateful transactions** — every FDB transaction lives on the gateway server, stored in a `DashMap<String, Arc<Mutex<TxnState>>>`. Clients receive a UUID at `BeginTransaction` and pass it in every subsequent call. `Option<Transaction>` inside the state enables consuming the transaction for commit/rollback.
+
+**Key encoding is client-side only** — `Key(list)` in Python packs components with `fdb.tuple.pack()`; the TypeScript client has a parallel implementation; the Rust client uses the `fdb_tuple` crate. The server receives and returns key bytes opaquely — no tuple logic on the server.
+
+**`GetRange` streaming** — server-streaming RPC. The Rust server spawns a tokio task that fetches FDB pages in a loop, advancing the range boundary after each page (`current_low = last_key + \x00` for ascending; `current_high = last_key` for descending), and sends each page over an `mpsc` channel wrapped as a `ReceiverStream`.
+
+**`@transactional` decorator (Python)** — `FdbGatewayClient.transactional` inspects the first argument: if it is already a `Transaction`/`AsyncTransaction` it passes through (enables composing decorated functions); otherwise it creates a new transaction and retries on `ABORTED` gRPC status (FDB conflict).
+
+### Service definition
+
+`proto/fdb_gateway.proto` defines the `FdbGateway` service:
+- `BeginTransaction` / `Commit` / `Rollback` — transaction lifecycle
+- `Get` / `Set` / `Delete` — batch unary operations
+- `GetRange` — `returns (stream GetRangePage)` for pagination
+- `Mutate` — atomic mutations (add, bit ops, set_versionstamped_key/value, etc.)
+- `GetMappedRange`, `Watch`, `Ping`, `Pipeline` — additional operations
+
+### tonic-build `google.protobuf.Empty` mapping
+
+tonic-build 0.12 maps `google.protobuf.Empty` return types to Rust's unit type `()`, not `prost_types::Empty`. Use `Response::new(())` for any RPC method that returns `Empty` in the proto.
+
+### Python client structure
+
+```
+python-client/fdb_gateway/
+  types.py             # Key(list) + Value — all FDB tuple encoding lives here
+  transaction.py       # Sync Transaction — wraps gRPC stub calls
+  async_transaction.py # Async AsyncTransaction — same interface with await
+  client.py            # FdbGatewayClient — channel lifecycle + @transactional
+  async_client.py      # AsyncFdbGatewayClient — grpc.aio variant
+  proto/               # Generated gRPC stubs — commit after regenerating, do not edit manually
+```
+
+---
+
 ## Key Gotchas
 
 1. **Rust tests must run inside Docker.** FDB's coordinator advertises its internal Docker IP; tests hang indefinitely if run from the macOS host.
