@@ -1,5 +1,6 @@
 import type { ClientReadableStream } from "@grpc/grpc-js";
 import type {
+  CommitResponse,
   FdbGatewayClient as ProtoClient,
   GetMappedRangePage,
   GetRangePage,
@@ -739,10 +740,15 @@ export class Transaction {
       conflictRetries: this.conflictRetries,
     };
     return new Promise((resolve, reject) => {
-      this.stub.commit(CommitRequest.create({ transactionId: this.id }), (err) => {
-        if (err) return reject(err);
-        resolve({ ...snap, commitLatencyMs: Date.now() - sentAt });
-      });
+      this.stub.commit(
+        CommitRequest.create({ transactionId: this.id }),
+        (err, response: CommitResponse) => {
+          if (err) return reject(err);
+          const vs = response.versionstamp;
+          const versionstamp = vs && vs.length > 0 ? Buffer.from(vs) : null;
+          resolve({ ...snap, commitLatencyMs: Date.now() - sentAt, versionstamp });
+        },
+      );
     });
   }
 

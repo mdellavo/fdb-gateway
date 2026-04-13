@@ -328,8 +328,9 @@ class AsyncTransaction:
         self._check()
         self._done = True
         start = time.monotonic()
-        await self._stub.Commit(pb2.CommitRequest(transaction_id=self._id))
+        resp = await self._stub.Commit(pb2.CommitRequest(transaction_id=self._id))
         latency_ms = (time.monotonic() - start) * 1000.0
+        versionstamp = bytes(resp.versionstamp) if resp.versionstamp else None
         return TransactionMetrics(
             keys_read=self._keys_read,
             keys_written=self._keys_written,
@@ -337,6 +338,7 @@ class AsyncTransaction:
             range_results=self._range_results,
             commit_latency_ms=latency_ms,
             conflict_retries=self._conflict_retries,
+            versionstamp=versionstamp,
         )
 
     async def rollback(self) -> None:

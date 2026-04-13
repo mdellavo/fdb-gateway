@@ -9,9 +9,9 @@ use futures::{Stream, TryStreamExt};
 use crate::error::Result;
 use crate::interceptor::Stub;
 use crate::proto::{
-    self, ClearRangeRequest, CommitRequest, DeleteRequest, GetMappedRangeRequest, GetRangeRequest,
-    GetRequest, KeyValue, MutateRequest, MutationType as ProtoMutationType, RollbackRequest,
-    SetRequest,
+    self, ClearRangeRequest, CommitRequest, CommitResponse, DeleteRequest, GetMappedRangeRequest,
+    GetRangeRequest, GetRequest, KeyValue, MutateRequest, MutationType as ProtoMutationType,
+    RollbackRequest, SetRequest,
 };
 use crate::types::{strinc, Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};
 
@@ -623,11 +623,18 @@ impl AsyncTransaction {
     pub async fn commit(mut self) -> Result<TransactionMetrics> {
         self.finished = true;
         let start = Instant::now();
-        self.stub
+        let resp: CommitResponse = self
+            .stub
             .commit(CommitRequest {
                 transaction_id: self.id.clone(),
             })
-            .await?;
+            .await?
+            .into_inner();
+        let versionstamp = if resp.versionstamp.is_empty() {
+            None
+        } else {
+            Some(Bytes::from(resp.versionstamp))
+        };
         Ok(TransactionMetrics {
             keys_read: self.keys_read,
             keys_written: self.keys_written,
@@ -635,6 +642,7 @@ impl AsyncTransaction {
             range_results: self.range_results.load(Ordering::Relaxed),
             commit_latency_ms: start.elapsed().as_secs_f64() * 1000.0,
             conflict_retries: self.conflict_retries,
+            versionstamp,
         })
     }
 

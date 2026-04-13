@@ -22,6 +22,11 @@ class TransactionMetrics:
         commit_latency_ms:  Duration of the ``Commit`` RPC in milliseconds.
         conflict_retries:   Number of retries before this attempt succeeded
                             (0 unless via :meth:`~FdbGatewayClient.transactional`).
+        versionstamp:       The 10-byte committed versionstamp, or ``None`` for
+                            read-only transactions (FDB does not assign a commit
+                            version to transactions that only read). Always set
+                            for write transactions (any call to ``set``,
+                            ``delete``, ``clear_range``, or any mutation).
     """
 
     keys_read: int = 0
@@ -30,6 +35,7 @@ class TransactionMetrics:
     range_results: int = 0
     commit_latency_ms: float = 0.0
     conflict_retries: int = 0
+    versionstamp: bytes | None = None
 
 
 def _strinc(key: bytes) -> bytes:

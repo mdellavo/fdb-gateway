@@ -167,6 +167,11 @@ export interface CommitRequest {
   transactionId: string;
 }
 
+export interface CommitResponse {
+  /** 10-byte committed versionstamp; empty if no versionstamp mutations were used */
+  versionstamp: Buffer;
+}
+
 export interface RollbackRequest {
   transactionId: string;
 }
@@ -779,6 +784,66 @@ export const CommitRequest: MessageFns<CommitRequest> = {
   fromPartial<I extends Exact<DeepPartial<CommitRequest>, I>>(object: I): CommitRequest {
     const message = createBaseCommitRequest();
     message.transactionId = object.transactionId ?? "";
+    return message;
+  },
+};
+
+function createBaseCommitResponse(): CommitResponse {
+  return { versionstamp: Buffer.alloc(0) };
+}
+
+export const CommitResponse: MessageFns<CommitResponse> = {
+  encode(message: CommitResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.versionstamp.length !== 0) {
+      writer.uint32(10).bytes(message.versionstamp);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CommitResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCommitResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.versionstamp = Buffer.from(reader.bytes());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): CommitResponse {
+    return {
+      versionstamp: isSet(object.versionstamp) ? Buffer.from(bytesFromBase64(object.versionstamp)) : Buffer.alloc(0),
+    };
+  },
+
+  toJSON(message: CommitResponse): unknown {
+    const obj: any = {};
+    if (message.versionstamp.length !== 0) {
+      obj.versionstamp = base64FromBytes(message.versionstamp);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CommitResponse>, I>>(base?: I): CommitResponse {
+    return CommitResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CommitResponse>, I>>(object: I): CommitResponse {
+    const message = createBaseCommitResponse();
+    message.versionstamp = object.versionstamp ?? Buffer.alloc(0);
     return message;
   },
 };
@@ -3420,8 +3485,8 @@ export const FdbGatewayService = {
     responseStream: false as const,
     requestSerialize: (value: CommitRequest): Buffer => Buffer.from(CommitRequest.encode(value).finish()),
     requestDeserialize: (value: Buffer): CommitRequest => CommitRequest.decode(value),
-    responseSerialize: (value: Empty): Buffer => Buffer.from(Empty.encode(value).finish()),
-    responseDeserialize: (value: Buffer): Empty => Empty.decode(value),
+    responseSerialize: (value: CommitResponse): Buffer => Buffer.from(CommitResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): CommitResponse => CommitResponse.decode(value),
   },
   rollback: {
     path: "/fdb_gateway.v1.FdbGateway/Rollback" as const,
@@ -3528,7 +3593,7 @@ export const FdbGatewayService = {
 export interface FdbGatewayServer extends UntypedServiceImplementation {
   ping: handleUnaryCall<PingRequest, PingResponse>;
   beginTransaction: handleUnaryCall<BeginTransactionRequest, BeginTransactionResponse>;
-  commit: handleUnaryCall<CommitRequest, Empty>;
+  commit: handleUnaryCall<CommitRequest, CommitResponse>;
   rollback: handleUnaryCall<RollbackRequest, Empty>;
   get: handleUnaryCall<GetRequest, GetResponse>;
   set: handleUnaryCall<SetRequest, Empty>;
@@ -3576,17 +3641,20 @@ export interface FdbGatewayClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: BeginTransactionResponse) => void,
   ): ClientUnaryCall;
-  commit(request: CommitRequest, callback: (error: ServiceError | null, response: Empty) => void): ClientUnaryCall;
+  commit(
+    request: CommitRequest,
+    callback: (error: ServiceError | null, response: CommitResponse) => void,
+  ): ClientUnaryCall;
   commit(
     request: CommitRequest,
     metadata: Metadata,
-    callback: (error: ServiceError | null, response: Empty) => void,
+    callback: (error: ServiceError | null, response: CommitResponse) => void,
   ): ClientUnaryCall;
   commit(
     request: CommitRequest,
     metadata: Metadata,
     options: Partial<CallOptions>,
-    callback: (error: ServiceError | null, response: Empty) => void,
+    callback: (error: ServiceError | null, response: CommitResponse) => void,
   ): ClientUnaryCall;
   rollback(request: RollbackRequest, callback: (error: ServiceError | null, response: Empty) => void): ClientUnaryCall;
   rollback(

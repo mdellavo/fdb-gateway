@@ -16,7 +16,7 @@ use crate::metrics::Metrics;
 use crate::proto::{
     fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
     pipeline_command_result::Result as PipelineRes, BeginTransactionRequest,
-    BeginTransactionResponse, ClearRangeRequest, CommitRequest, DeleteRequest,
+    BeginTransactionResponse, ClearRangeRequest, CommitRequest, CommitResponse, DeleteRequest,
     ExecutePipelineRequest, ExecutePipelineResponse, GetMappedRangePage, GetMappedRangeRequest,
     GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key, KeyResult, KeyValue,
     MappedKeyValue as ProtoMappedKeyValue, MutateRequest, MutationType as ProtoMutationType,
@@ -24,7 +24,15 @@ use crate::proto::{
     RollbackRequest, SetRequest, WatchRequest, WatchResponse,
 };
 
-type TxnEntry = Arc<Mutex<Option<Transaction>>>;
+pub struct TxnState {
+    trx: Option<Transaction>,
+    /// Set to `true` when any `SET_VERSIONSTAMPED_KEY` or `SET_VERSIONSTAMPED_VALUE`
+    /// mutation has been applied to this transaction. Used at commit time to decide
+    /// whether to call `get_versionstamp()` (which hangs if no such mutations exist).
+    has_vs_mutations: bool,
+}
+
+type TxnEntry = Arc<Mutex<TxnState>>;
 /// Map value: (created_at, transaction handle)
 type TxnMapEntry = (Instant, TxnEntry);
 /// Public alias for the transactions map so tests can hold a handle to it.
@@ -196,7 +204,13 @@ impl FdbGateway for GatewayServer {
             tracing::Span::current().record("transaction_id", &id);
             self.transactions.insert(
                 id.clone(),
-                (Instant::now(), Arc::new(Mutex::new(Some(trx)))),
+                (
+                    Instant::now(),
+                    Arc::new(Mutex::new(TxnState {
+                        trx: Some(trx),
+                        has_vs_mutations: false,
+                    })),
+                ),
             );
             self.metrics.active_transactions.inc();
             Ok(Response::new(BeginTransactionResponse {
@@ -209,7 +223,10 @@ impl FdbGateway for GatewayServer {
         result
     }
 
-    async fn commit(&self, request: Request<CommitRequest>) -> Result<Response<()>, Status> {
+    async fn commit(
+        &self,
+        request: Request<CommitRequest>,
+    ) -> Result<Response<CommitResponse>, Status> {
         let start = Instant::now();
         let id = request.into_inner().transaction_id;
         let span = tracing::info_span!(
@@ -228,17 +245,44 @@ impl FdbGateway for GatewayServer {
                 .transactions
                 .remove(&id)
                 .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))?;
-            let trx = entry
-                .lock()
-                .await
+            let mut state = entry.lock().await;
+            let has_vs_mutations = state.has_vs_mutations;
+            let trx = state
+                .trx
                 .take()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
-            trx.commit().await.map_err(|e| {
+            drop(state);
+
+            // `get_versionstamp()` MUST be called before commit() and ONLY when
+            // SET_VERSIONSTAMPED_KEY / SET_VERSIONSTAMPED_VALUE mutations were used —
+            // calling it on other transactions produces a future that NEVER resolves.
+            // For all other write transactions we derive the versionstamp from
+            // committed_version() (8-byte big-endian version + 2 zero bytes).
+            let vs_fut = has_vs_mutations.then(|| trx.get_versionstamp());
+
+            let committed = trx.commit().await.map_err(|e| {
                 self.metrics.fdb_errors.with_label_values(&["commit"]).inc();
                 Status::internal(e.to_string())
             })?;
             self.metrics.active_transactions.dec();
-            Ok(Response::new(()))
+
+            // committed_version() returns -1 for read-only transactions.
+            let commit_version = committed.committed_version().unwrap_or(-1);
+
+            let versionstamp: Vec<u8> = if commit_version < 0 {
+                // Read-only transaction — no commit version assigned.
+                vec![]
+            } else if let Some(f) = vs_fut {
+                // Versionstamp mutation — FDB resolves the exact 10-byte stamp.
+                f.await.map(|b| b.to_vec()).unwrap_or_default()
+            } else {
+                // Plain write — construct from commit version (8 bytes BE + 2 zero bytes).
+                let mut vs = [0u8; 10];
+                vs[0..8].copy_from_slice(&(commit_version as u64).to_be_bytes());
+                vs.to_vec()
+            };
+
+            Ok(Response::new(CommitResponse { versionstamp }))
         })
         .await;
         self.metrics.record_rpc("commit", start, result.is_ok());
@@ -301,6 +345,7 @@ impl FdbGateway for GatewayServer {
             let results = {
                 let guard = entry.lock().await;
                 let trx = guard
+                    .trx
                     .as_ref()
                     .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
@@ -356,6 +401,7 @@ impl FdbGateway for GatewayServer {
 
             let guard = entry.lock().await;
             let trx = guard
+                .trx
                 .as_ref()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
@@ -399,6 +445,7 @@ impl FdbGateway for GatewayServer {
 
             let guard = entry.lock().await;
             let trx = guard
+                .trx
                 .as_ref()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
@@ -437,6 +484,7 @@ impl FdbGateway for GatewayServer {
 
             let guard = entry.lock().await;
             let trx = guard
+                .trx
                 .as_ref()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
@@ -484,8 +532,9 @@ impl FdbGateway for GatewayServer {
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
-            let guard = entry.lock().await;
+            let mut guard = entry.lock().await;
             let trx = guard
+                .trx
                 .as_ref()
                 .ok_or_else(|| Status::failed_precondition("transaction already consumed"))?;
 
@@ -497,6 +546,13 @@ impl FdbGateway for GatewayServer {
                 .as_slice();
 
             trx.atomic_op(key, &req.param, fdb_op);
+            // Track versionstamp mutations so commit() can call get_versionstamp().
+            if matches!(
+                fdb_op,
+                FdbMutationType::SetVersionstampedKey | FdbMutationType::SetVersionstampedValue
+            ) {
+                guard.has_vs_mutations = true;
+            }
             self.metrics.keys_written.inc();
             Ok(Response::new(()))
         })
@@ -590,7 +646,7 @@ impl FdbGateway for GatewayServer {
                     // Hold the lock for the full duration of the FDB page fetch.
                     let kvs = {
                         let guard = entry.lock().await;
-                        let trx = match guard.as_ref() {
+                        let trx = match guard.trx.as_ref() {
                             Some(t) => t,
                             None => {
                                 let _ = tx
@@ -749,7 +805,7 @@ impl FdbGateway for GatewayServer {
 
                     let mkvs = {
                         let guard = entry.lock().await;
-                        let trx = match guard.as_ref() {
+                        let trx = match guard.trx.as_ref() {
                             Some(t) => t,
                             None => {
                                 let _ = tx

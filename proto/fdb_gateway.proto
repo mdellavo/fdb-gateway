@@ -25,6 +25,9 @@ message BeginTransactionRequest  {
 }
 message BeginTransactionResponse { string transaction_id = 1; }
 message CommitRequest            { string transaction_id = 1; }
+message CommitResponse {
+  bytes versionstamp = 1; // 10-byte committed versionstamp; empty if no versionstamp mutations were used
+}
 message RollbackRequest          { string transaction_id = 1; }
 
 // --- Ping ---
@@ -196,7 +199,7 @@ service FdbGateway {
   rpc Ping (PingRequest) returns (PingResponse);
 
   rpc BeginTransaction (BeginTransactionRequest) returns (BeginTransactionResponse);
-  rpc Commit           (CommitRequest)           returns (google.protobuf.Empty);
+  rpc Commit           (CommitRequest)           returns (CommitResponse);
   rpc Rollback         (RollbackRequest)         returns (google.protobuf.Empty);
 
   rpc Get        (GetRequest)        returns (GetResponse);

@@ -210,6 +210,11 @@ pub struct TransactionMetrics {
     pub commit_latency_ms: f64,
     /// Retries before this attempt succeeded (0 unless via `transactional()`).
     pub conflict_retries: u64,
+    /// The 10-byte committed versionstamp, or `None` for read-only transactions
+    /// (those that only read — FDB does not assign a commit version to them).
+    /// Always `Some` for write transactions (any transaction that calls `set`,
+    /// `delete`, `clear_range`, or any mutation).
+    pub versionstamp: Option<bytes::Bytes>,
 }
 
 /// Return the first key that is lexicographically greater than all keys with

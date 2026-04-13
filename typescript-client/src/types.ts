@@ -211,4 +211,11 @@ export interface TransactionMetrics {
   commitLatencyMs: number;
   /** Retries before this attempt succeeded (0 unless via `transactional()`). */
   conflictRetries: number;
+  /**
+   * The 10-byte committed versionstamp, or `null` for read-only transactions
+   * (FDB does not assign a commit version to transactions that only read).
+   * Always set for write transactions (any call to `set`, `delete`,
+   * `clearRange`, or any mutation).
+   */
+  versionstamp: Buffer | null;
 }

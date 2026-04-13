@@ -1,0 +1,27 @@
+# Rust build artifacts — large, irrelevant to Docker builds (compiled inside containers)
+target/
+
+# Terraform provider cache — huge binaries not needed in any container
+infra/.terraform/
+infra/.terraform.lock.hcl
+
+# Node.js dependencies
+node_modules/
+typescript-client/node_modules/
+typescript-client/dist/
+
+# Python virtual environments and caches
+python-client/.venv/
+python-client/__pycache__/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+
+# Git history
+.git/
+
+# Editor files
+.idea/
+.vscode/
+**/*.swp
+**/*.swo

@@ -1625,3 +1625,57 @@ async fn sync_watch_fires_on_key_change() {
         .expect("task panicked")
         .expect("watch returned error");
 }
+
+// ── Versionstamp tests ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_commit_versionstamp_present() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    // Build a key with a 10-byte versionstamp placeholder followed by a 4-byte
+    // LE offset indicating where the placeholder starts within the key bytes.
+    let prefix = format!("vs-{}", Uuid::new_v4()).into_bytes();
+    let mut key_bytes = prefix.clone();
+    key_bytes.extend_from_slice(&[0u8; 10]); // 10-byte versionstamp placeholder
+    key_bytes.extend_from_slice(&(prefix.len() as u32).to_le_bytes()); // 4-byte LE offset
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set_versionstamped_key(
+        Key::from(bytes::Bytes::from(key_bytes)),
+        Value::from("stamped-value"),
+    )
+    .await
+    .unwrap();
+    let metrics = tr.commit().await.unwrap();
+
+    let vs = metrics
+        .versionstamp
+        .expect("expected a versionstamp for a write transaction");
+    assert_eq!(vs.len(), 10, "versionstamp must be 10 bytes");
+}
+
+#[tokio::test]
+async fn async_commit_plain_write_has_versionstamp() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    // Any committed write transaction receives a 10-byte versionstamp from FDB.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(
+        Key::from_tuple((format!("vs-plain-{}", Uuid::new_v4()).as_str(),)),
+        Value::from("v"),
+    )])
+    .await
+    .unwrap();
+    let metrics = tr.commit().await.unwrap();
+
+    let vs = metrics
+        .versionstamp
+        .expect("expected a versionstamp for a write transaction");
+    assert_eq!(vs.len(), 10, "versionstamp must be 10 bytes");
+}
