@@ -3,6 +3,7 @@ from .client import FdbGatewayClient
 from .pipeline import (
     AsyncPipeline,
     Pipeline,
+    PipelineCommitResult,
     PipelineGetRangeResult,
     PipelineGetResult,
     PipelineResult,
@@ -18,6 +19,7 @@ __all__ = [
     "Pipeline",
     "AsyncPipeline",
     "PipelineResult",
+    "PipelineCommitResult",
     "PipelineGetResult",
     "PipelineGetRangeResult",
 ]

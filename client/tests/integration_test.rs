@@ -1051,7 +1051,7 @@ async fn pipeline_clear_range() {
 
     assert!(matches!(results[0], PipelineResult::Set));
     assert!(matches!(results[1], PipelineResult::ClearRange));
-    assert!(matches!(results[2], PipelineResult::Commit)); // implicit
+    assert!(matches!(results[2], PipelineResult::Commit(_))); // implicit
 
     // Verify: a and b gone, c survives
     let mut tr = client.begin().await.unwrap();
@@ -1238,7 +1238,7 @@ async fn pipeline_add_counter() {
 
     assert!(matches!(results[0], PipelineResult::Set));
     assert!(matches!(results[1], PipelineResult::Mutate));
-    assert!(matches!(results[2], PipelineResult::Commit)); // implicit
+    assert!(matches!(results[2], PipelineResult::Commit(_))); // implicit
 
     // Verify value = 1
     let mut tr = client.begin().await.unwrap();
@@ -1678,4 +1678,59 @@ async fn async_commit_plain_write_has_versionstamp() {
         .versionstamp
         .expect("expected a versionstamp for a write transaction");
     assert_eq!(vs.len(), 10, "versionstamp must be 10 bytes");
+}
+
+#[tokio::test]
+async fn pipeline_commit_has_versionstamp() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "k"));
+
+    // Implicit commit — versionstamp should be present for any write pipeline.
+    let results = client
+        .pipeline()
+        .set(&[(key, Value::from("v"))])
+        .execute()
+        .await
+        .unwrap();
+
+    if let PipelineResult::Commit(vs) = &results[results.len() - 1] {
+        let vs = vs
+            .as_ref()
+            .expect("write pipeline must have a versionstamp");
+        assert_eq!(vs.len(), 10);
+    } else {
+        panic!("last result should be Commit");
+    }
+}
+
+#[tokio::test]
+async fn pipeline_explicit_commit_has_versionstamp() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let ns = Uuid::new_v4().to_string();
+    let key = Key::from_tuple((ns.as_str(), "k"));
+
+    // Explicit commit position.
+    let results = client
+        .pipeline()
+        .set(&[(key, Value::from("v"))])
+        .commit()
+        .execute()
+        .await
+        .unwrap();
+
+    if let PipelineResult::Commit(vs) = &results[results.len() - 1] {
+        let vs = vs
+            .as_ref()
+            .expect("write pipeline must have a versionstamp");
+        assert_eq!(vs.len(), 10);
+    } else {
+        panic!("last result should be Commit");
+    }
 }

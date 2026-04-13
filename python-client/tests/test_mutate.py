@@ -4,6 +4,7 @@ import struct
 
 import pytest
 from fdb_gateway import AsyncFdbGatewayClient, FdbGatewayClient, Key, Value
+from fdb_gateway.pipeline import PipelineCommitResult
 
 # ── sync ──────────────────────────────────────────────────────────────────────
 
@@ -166,3 +167,34 @@ async def test_async_pipeline_add(gateway_address):
 
     (n,) = struct.unpack("<q", vals[0][1].value)
     assert n == 7
+
+
+def test_pipeline_commit_has_versionstamp(gateway_address, ns):
+    """Pipeline implicit commit returns a 10-byte versionstamp."""
+    client = FdbGatewayClient(gateway_address)
+    results = client.pipeline().set([(Key([ns, "k"]), Value(b"v"))]).execute()
+    commit = results[-1]
+    assert isinstance(commit, PipelineCommitResult)
+    assert commit.versionstamp is not None
+    assert len(commit.versionstamp) == 10
+
+
+def test_pipeline_explicit_commit_has_versionstamp(gateway_address, ns):
+    """Pipeline explicit commit also returns a 10-byte versionstamp."""
+    client = FdbGatewayClient(gateway_address)
+    results = client.pipeline().set([(Key([ns, "k2"]), Value(b"v"))]).commit().execute()
+    commit = results[-1]
+    assert isinstance(commit, PipelineCommitResult)
+    assert commit.versionstamp is not None
+    assert len(commit.versionstamp) == 10
+
+
+@pytest.mark.asyncio
+async def test_async_pipeline_commit_has_versionstamp(gateway_address, ns):
+    """Async pipeline implicit commit returns a 10-byte versionstamp."""
+    client = AsyncFdbGatewayClient(gateway_address)
+    results = await client.pipeline().set([(Key([ns, "k3"]), Value(b"v"))]).execute()
+    commit = results[-1]
+    assert isinstance(commit, PipelineCommitResult)
+    assert commit.versionstamp is not None
+    assert len(commit.versionstamp) == 10

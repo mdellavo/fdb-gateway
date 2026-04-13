@@ -44,9 +44,17 @@ class PipelineGetRangeResult:
     """All key-value pairs in the requested range."""
 
 
+@dataclass
+class PipelineCommitResult:
+    """Result of a ``commit`` command (explicit or implicit)."""
+
+    versionstamp: bytes | None
+    """10-byte committed versionstamp; ``None`` for read-only transactions."""
+
+
 # Type alias for a single pipeline command result.
-# None is returned for set / delete / commit commands (no meaningful payload).
-PipelineResult = PipelineGetResult | PipelineGetRangeResult | None
+# None is returned for set / delete / mutate / clear_range commands (no meaningful payload).
+PipelineResult = PipelineGetResult | PipelineGetRangeResult | PipelineCommitResult | None
 
 
 def _decode_results(proto_results: list) -> list[PipelineResult]:
@@ -74,8 +82,11 @@ def _decode_results(proto_results: list) -> list[PipelineResult]:
                     ]
                 )
             )
+        elif which == "commit":
+            vs = r.commit.versionstamp
+            out.append(PipelineCommitResult(versionstamp=bytes(vs) if vs else None))
         else:
-            # set, delete, clear_range, mutate, commit — no payload
+            # set, delete, clear_range, mutate — no payload
             out.append(None)
     return out
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { FdbGatewayClient, Key, Value } from "../src";
-import type { PipelineGetRangeResult, PipelineGetResult } from "../src";
+import type { PipelineCommitResult, PipelineGetRangeResult, PipelineGetResult } from "../src";
 
 let client: FdbGatewayClient;
 
@@ -130,4 +130,31 @@ test("pipeline is committed — values visible after execute()", async () => {
   const vals = await tr.get([key]);
   await tr.commit();
   expect(vals[0]!.toString()).toBe("persisted");
+});
+
+test("pipeline implicit commit returns 10-byte versionstamp", async () => {
+  const prefix = ns();
+  const results = await client
+    .pipeline()
+    .set([[Key.pack(prefix, "k"), new Value("v")]])
+    .execute();
+
+  const commit = results[results.length - 1] as PipelineCommitResult;
+  expect(commit.kind).toBe("commit");
+  expect(commit.versionstamp).not.toBeNull();
+  expect(commit.versionstamp!.length).toBe(10);
+});
+
+test("pipeline explicit commit returns 10-byte versionstamp", async () => {
+  const prefix = ns();
+  const results = await client
+    .pipeline()
+    .set([[Key.pack(prefix, "k"), new Value("v")]])
+    .commit()
+    .execute();
+
+  const commit = results[results.length - 1] as PipelineCommitResult;
+  expect(commit.kind).toBe("commit");
+  expect(commit.versionstamp).not.toBeNull();
+  expect(commit.versionstamp!.length).toBe(10);
 });

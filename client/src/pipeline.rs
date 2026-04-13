@@ -26,7 +26,8 @@ pub enum PipelineResult {
     /// Result of any atomic mutation command (no payload).
     Mutate,
     /// The transaction was committed (explicit or implicit).
-    Commit,
+    /// The 10-byte versionstamp is `Some` for any write transaction; `None` for read-only.
+    Commit(Option<bytes::Bytes>),
 }
 
 /// Builder for a pipeline transaction.
@@ -320,7 +321,13 @@ impl PipelineBuilder {
                 )),
                 Some(ProtoResult::ClearRange(_)) => Ok(PipelineResult::ClearRange),
                 Some(ProtoResult::Mutate(_)) => Ok(PipelineResult::Mutate),
-                Some(ProtoResult::Commit(_)) => Ok(PipelineResult::Commit),
+                Some(ProtoResult::Commit(c)) => {
+                    Ok(PipelineResult::Commit(if c.versionstamp.is_empty() {
+                        None
+                    } else {
+                        Some(bytes::Bytes::from(c.versionstamp))
+                    }))
+                }
                 None => Err(crate::error::Error::Status(tonic::Status::internal(
                     "pipeline result has no content",
                 ))),

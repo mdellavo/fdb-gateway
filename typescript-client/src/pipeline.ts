@@ -54,6 +54,8 @@ export interface PipelineMutateResult {
 /** Result of a `commit` command (explicit or implicit). */
 export interface PipelineCommitResult {
   readonly kind: "commit";
+  /** 10-byte committed versionstamp; `null` for read-only transactions. */
+  readonly versionstamp: Buffer | null;
 }
 
 /** Union of all per-command pipeline results. */
@@ -345,7 +347,7 @@ export class PipelineBuilder {
             reject(err);
             return;
           }
-          const results: PipelineResult[] = response.results.map((r) => {
+          const results: PipelineResult[] = response.results.map((r): PipelineResult => {
             if (r.get !== undefined) {
               return {
                 kind: "get" as const,
@@ -370,7 +372,13 @@ export class PipelineBuilder {
             if (r.delete !== undefined) return { kind: "delete" as const };
             if (r.clearRange !== undefined) return { kind: "clearRange" as const };
             if (r.mutate !== undefined) return { kind: "mutate" as const };
-            if (r.commit !== undefined) return { kind: "commit" as const };
+            if (r.commit !== undefined) {
+              const vs = r.commit.versionstamp;
+              return {
+                kind: "commit" as const,
+                versionstamp: vs && vs.length > 0 ? Buffer.from(vs) : null,
+              };
+            }
             throw new Error("Unknown pipeline result type");
           });
           resolve(results);

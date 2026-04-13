@@ -642,12 +642,27 @@ async fn cmd_pipeline(
                     )
                 }
             },
-            PipelineResult::Commit => match global.output {
-                OutputFormat::Text => println!("[{idx}] commit: ok"),
+            PipelineResult::Commit(vs) => match global.output {
+                OutputFormat::Text => {
+                    let vs_str = vs
+                        .as_ref()
+                        .map(|b| {
+                            b.iter()
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default();
+                    println!("[{idx}] commit: ok  versionstamp={vs_str}");
+                }
                 OutputFormat::Json => {
+                    let vs_hex = vs.as_ref().map(|b| {
+                        b.iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>()
+                    });
                     println!(
                         "{}",
-                        serde_json::json!({"index": idx, "op": "commit", "ok": true})
+                        serde_json::json!({"index": idx, "op": "commit", "ok": true, "versionstamp": vs_hex})
                     )
                 }
             },

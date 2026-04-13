@@ -352,16 +352,21 @@ export interface PipelineGetRangeResult {
   results: KeyValue[];
 }
 
+export interface PipelineCommitResult {
+  /** 10-byte committed versionstamp; empty if read-only */
+  versionstamp: Buffer;
+}
+
 /**
  * One entry per command; indices align with the request list.
- * set / delete / commit / clear_range / mutate slots carry no payload (Empty).
+ * set / delete / clear_range / mutate slots carry no payload (Empty).
  */
 export interface PipelineCommandResult {
   get?: PipelineGetResult | undefined;
   set?: Empty | undefined;
   delete?: Empty | undefined;
   getRange?: PipelineGetRangeResult | undefined;
-  commit?: Empty | undefined;
+  commit?: PipelineCommitResult | undefined;
   clearRange?: Empty | undefined;
   mutate?: Empty | undefined;
 }
@@ -3026,6 +3031,66 @@ export const PipelineGetRangeResult: MessageFns<PipelineGetRangeResult> = {
   },
 };
 
+function createBasePipelineCommitResult(): PipelineCommitResult {
+  return { versionstamp: Buffer.alloc(0) };
+}
+
+export const PipelineCommitResult: MessageFns<PipelineCommitResult> = {
+  encode(message: PipelineCommitResult, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.versionstamp.length !== 0) {
+      writer.uint32(10).bytes(message.versionstamp);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PipelineCommitResult {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBasePipelineCommitResult();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.versionstamp = Buffer.from(reader.bytes());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): PipelineCommitResult {
+    return {
+      versionstamp: isSet(object.versionstamp) ? Buffer.from(bytesFromBase64(object.versionstamp)) : Buffer.alloc(0),
+    };
+  },
+
+  toJSON(message: PipelineCommitResult): unknown {
+    const obj: any = {};
+    if (message.versionstamp.length !== 0) {
+      obj.versionstamp = base64FromBytes(message.versionstamp);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PipelineCommitResult>, I>>(base?: I): PipelineCommitResult {
+    return PipelineCommitResult.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PipelineCommitResult>, I>>(object: I): PipelineCommitResult {
+    const message = createBasePipelineCommitResult();
+    message.versionstamp = object.versionstamp ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
 function createBasePipelineCommandResult(): PipelineCommandResult {
   return {
     get: undefined,
@@ -3053,7 +3118,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
       PipelineGetRangeResult.encode(message.getRange, writer.uint32(34).fork()).join();
     }
     if (message.commit !== undefined) {
-      Empty.encode(message.commit, writer.uint32(42).fork()).join();
+      PipelineCommitResult.encode(message.commit, writer.uint32(42).fork()).join();
     }
     if (message.clearRange !== undefined) {
       Empty.encode(message.clearRange, writer.uint32(50).fork()).join();
@@ -3108,7 +3173,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
             break;
           }
 
-          message.commit = Empty.decode(reader, reader.uint32());
+          message.commit = PipelineCommitResult.decode(reader, reader.uint32());
           continue;
         }
         case 6: {
@@ -3146,7 +3211,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
         : isSet(object.get_range)
         ? PipelineGetRangeResult.fromJSON(object.get_range)
         : undefined,
-      commit: isSet(object.commit) ? Empty.fromJSON(object.commit) : undefined,
+      commit: isSet(object.commit) ? PipelineCommitResult.fromJSON(object.commit) : undefined,
       clearRange: isSet(object.clearRange)
         ? Empty.fromJSON(object.clearRange)
         : isSet(object.clear_range)
@@ -3171,7 +3236,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
       obj.getRange = PipelineGetRangeResult.toJSON(message.getRange);
     }
     if (message.commit !== undefined) {
-      obj.commit = Empty.toJSON(message.commit);
+      obj.commit = PipelineCommitResult.toJSON(message.commit);
     }
     if (message.clearRange !== undefined) {
       obj.clearRange = Empty.toJSON(message.clearRange);
@@ -3198,7 +3263,7 @@ export const PipelineCommandResult: MessageFns<PipelineCommandResult> = {
       ? PipelineGetRangeResult.fromPartial(object.getRange)
       : undefined;
     message.commit = (object.commit !== undefined && object.commit !== null)
-      ? Empty.fromPartial(object.commit)
+      ? PipelineCommitResult.fromPartial(object.commit)
       : undefined;
     message.clearRange = (object.clearRange !== undefined && object.clearRange !== null)
       ? Empty.fromPartial(object.clearRange)

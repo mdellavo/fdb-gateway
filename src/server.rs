@@ -20,8 +20,8 @@ use crate::proto::{
     ExecutePipelineRequest, ExecutePipelineResponse, GetMappedRangePage, GetMappedRangeRequest,
     GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key, KeyResult, KeyValue,
     MappedKeyValue as ProtoMappedKeyValue, MutateRequest, MutationType as ProtoMutationType,
-    PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult, PipelineGetResult,
-    RollbackRequest, SetRequest, WatchRequest, WatchResponse,
+    PingRequest, PingResponse, PipelineCommandResult, PipelineCommitResult, PipelineGetRangeResult,
+    PipelineGetResult, RollbackRequest, SetRequest, WatchRequest, WatchResponse,
 };
 
 pub struct TxnState {
@@ -930,6 +930,7 @@ impl FdbGateway for GatewayServer {
 
             let mut results: Vec<PipelineCommandResult> = Vec::with_capacity(cmds.len());
             let mut committed = false;
+            let mut has_vs_mutations = false;
 
             for cmd in cmds {
                 match cmd.command {
@@ -1091,6 +1092,13 @@ impl FdbGateway for GatewayServer {
                     }
                     Some(PipelineCmd::Mutate(m)) => {
                         let fdb_op = proto_to_fdb_mutation(m.mutation_type)?;
+                        if matches!(
+                            fdb_op,
+                            FdbMutationType::SetVersionstampedKey
+                                | FdbMutationType::SetVersionstampedValue
+                        ) {
+                            has_vs_mutations = true;
+                        }
                         let t = trx.as_ref().unwrap();
                         let key = m
                             .key
@@ -1105,7 +1113,9 @@ impl FdbGateway for GatewayServer {
                         });
                     }
                     Some(PipelineCmd::Commit(_)) => {
-                        trx.take().unwrap().commit().await.map_err(|e| {
+                        let t = trx.take().unwrap();
+                        let vs_fut = has_vs_mutations.then(|| t.get_versionstamp());
+                        let committed_txn = t.commit().await.map_err(|e| {
                             self.metrics
                                 .fdb_errors
                                 .with_label_values(&["execute_pipeline"])
@@ -1113,8 +1123,20 @@ impl FdbGateway for GatewayServer {
                             Status::internal(e.to_string())
                         })?;
                         committed = true;
+                        let commit_version = committed_txn.committed_version().unwrap_or(-1);
+                        let versionstamp: Vec<u8> = if commit_version < 0 {
+                            vec![]
+                        } else if let Some(f) = vs_fut {
+                            f.await.map(|b| b.to_vec()).unwrap_or_default()
+                        } else {
+                            let mut vs = [0u8; 10];
+                            vs[0..8].copy_from_slice(&(commit_version as u64).to_be_bytes());
+                            vs.to_vec()
+                        };
                         results.push(PipelineCommandResult {
-                            result: Some(PipelineRes::Commit(())),
+                            result: Some(PipelineRes::Commit(PipelineCommitResult {
+                                versionstamp,
+                            })),
                         });
                         break; // explicit commit terminates the pipeline
                     }
@@ -1126,15 +1148,27 @@ impl FdbGateway for GatewayServer {
 
             // Implicit commit if no explicit Commit command was present
             if !committed {
-                trx.take().unwrap().commit().await.map_err(|e| {
+                let t = trx.take().unwrap();
+                let vs_fut = has_vs_mutations.then(|| t.get_versionstamp());
+                let committed_txn = t.commit().await.map_err(|e| {
                     self.metrics
                         .fdb_errors
                         .with_label_values(&["execute_pipeline"])
                         .inc();
                     Status::internal(e.to_string())
                 })?;
+                let commit_version = committed_txn.committed_version().unwrap_or(-1);
+                let versionstamp: Vec<u8> = if commit_version < 0 {
+                    vec![]
+                } else if let Some(f) = vs_fut {
+                    f.await.map(|b| b.to_vec()).unwrap_or_default()
+                } else {
+                    let mut vs = [0u8; 10];
+                    vs[0..8].copy_from_slice(&(commit_version as u64).to_be_bytes());
+                    vs.to_vec()
+                };
                 results.push(PipelineCommandResult {
-                    result: Some(PipelineRes::Commit(())),
+                    result: Some(PipelineRes::Commit(PipelineCommitResult { versionstamp })),
                 });
             }
 

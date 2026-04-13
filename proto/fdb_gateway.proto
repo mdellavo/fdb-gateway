@@ -167,16 +167,19 @@ message PipelineCommand {
 
 message PipelineGetResult      { repeated KeyResult results = 1; }
 message PipelineGetRangeResult { repeated KeyValue  results = 1; }
+message PipelineCommitResult   {
+  bytes versionstamp = 1; // 10-byte committed versionstamp; empty if read-only
+}
 
 // One entry per command; indices align with the request list.
-// set / delete / commit / clear_range / mutate slots carry no payload (Empty).
+// set / delete / clear_range / mutate slots carry no payload (Empty).
 message PipelineCommandResult {
   oneof result {
     PipelineGetResult      get         = 1;
     google.protobuf.Empty  set         = 2;
     google.protobuf.Empty  delete      = 3;
     PipelineGetRangeResult get_range   = 4;
-    google.protobuf.Empty  commit      = 5;
+    PipelineCommitResult   commit      = 5;
     google.protobuf.Empty  clear_range = 6;
     google.protobuf.Empty  mutate      = 7;
   }
