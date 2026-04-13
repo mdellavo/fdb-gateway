@@ -12,6 +12,7 @@ from .pipeline import Pipeline
 from .proto import fdb_gateway_pb2 as pb2
 from .proto import fdb_gateway_pb2_grpc as pb2_grpc
 from .transaction import Transaction
+from .types import Key
 
 
 class FdbGatewayClient:
@@ -66,6 +67,27 @@ class FdbGatewayClient:
         """
         resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest(tenant_name=tenant or ""))
         return Transaction(self._stub, resp.transaction_id, prefix=prefix)
+
+    def watch(self, key: Key, *, tenant: str | None = None) -> None:
+        """Block until the given key changes in FDB.
+
+        The gateway registers a watch on the key, commits a short-lived
+        transaction to activate it, then delivers a single event when the key
+        is set, cleared, or overwritten by any transaction.
+
+        Example::
+
+            import threading
+            def on_change():
+                client.watch(Key(["counter"]))
+                print("counter changed!")
+            threading.Thread(target=on_change, daemon=True).start()
+        """
+        for _ in self._stub.Watch(
+            pb2.WatchRequest(key=pb2.Key(packed=key.pack()), tenant_name=tenant or "")
+        ):
+            return  # first (and only) message signals key changed
+        raise RuntimeError("watch stream closed without event")
 
     def pipeline(self) -> Pipeline:
         """

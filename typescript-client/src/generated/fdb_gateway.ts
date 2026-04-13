@@ -369,6 +369,18 @@ export interface ExecutePipelineResponse {
   results: PipelineCommandResult[];
 }
 
+export interface WatchRequest {
+  key?:
+    | Key
+    | undefined;
+  /** empty = root keyspace; non-empty = FDB tenant-scoped watch */
+  tenantName: string;
+}
+
+/** Empty message — its arrival on the stream signals that the watched key changed. */
+export interface WatchResponse {
+}
+
 function createBaseKey(): Key {
   return { packed: Buffer.alloc(0) };
 }
@@ -3257,6 +3269,129 @@ export const ExecutePipelineResponse: MessageFns<ExecutePipelineResponse> = {
   },
 };
 
+function createBaseWatchRequest(): WatchRequest {
+  return { key: undefined, tenantName: "" };
+}
+
+export const WatchRequest: MessageFns<WatchRequest> = {
+  encode(message: WatchRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.key !== undefined) {
+      Key.encode(message.key, writer.uint32(10).fork()).join();
+    }
+    if (message.tenantName !== "") {
+      writer.uint32(18).string(message.tenantName);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): WatchRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseWatchRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = Key.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.tenantName = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): WatchRequest {
+    return {
+      key: isSet(object.key) ? Key.fromJSON(object.key) : undefined,
+      tenantName: isSet(object.tenantName)
+        ? globalThis.String(object.tenantName)
+        : isSet(object.tenant_name)
+        ? globalThis.String(object.tenant_name)
+        : "",
+    };
+  },
+
+  toJSON(message: WatchRequest): unknown {
+    const obj: any = {};
+    if (message.key !== undefined) {
+      obj.key = Key.toJSON(message.key);
+    }
+    if (message.tenantName !== "") {
+      obj.tenantName = message.tenantName;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WatchRequest>, I>>(base?: I): WatchRequest {
+    return WatchRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WatchRequest>, I>>(object: I): WatchRequest {
+    const message = createBaseWatchRequest();
+    message.key = (object.key !== undefined && object.key !== null) ? Key.fromPartial(object.key) : undefined;
+    message.tenantName = object.tenantName ?? "";
+    return message;
+  },
+};
+
+function createBaseWatchResponse(): WatchResponse {
+  return {};
+}
+
+export const WatchResponse: MessageFns<WatchResponse> = {
+  encode(_: WatchResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): WatchResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseWatchResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(_: any): WatchResponse {
+    return {};
+  },
+
+  toJSON(_: WatchResponse): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WatchResponse>, I>>(base?: I): WatchResponse {
+    return WatchResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WatchResponse>, I>>(_: I): WatchResponse {
+    const message = createBaseWatchResponse();
+    return message;
+  },
+};
+
 export type FdbGatewayService = typeof FdbGatewayService;
 export const FdbGatewayService = {
   ping: {
@@ -3375,6 +3510,19 @@ export const FdbGatewayService = {
       Buffer.from(ExecutePipelineResponse.encode(value).finish()),
     responseDeserialize: (value: Buffer): ExecutePipelineResponse => ExecutePipelineResponse.decode(value),
   },
+  /**
+   * Server-streaming: sends exactly one WatchResponse when the watched key changes,
+   * then closes the stream. Eliminates polling.
+   */
+  watch: {
+    path: "/fdb_gateway.v1.FdbGateway/Watch" as const,
+    requestStream: false as const,
+    responseStream: true as const,
+    requestSerialize: (value: WatchRequest): Buffer => Buffer.from(WatchRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): WatchRequest => WatchRequest.decode(value),
+    responseSerialize: (value: WatchResponse): Buffer => Buffer.from(WatchResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): WatchResponse => WatchResponse.decode(value),
+  },
 } as const;
 
 export interface FdbGatewayServer extends UntypedServiceImplementation {
@@ -3393,6 +3541,11 @@ export interface FdbGatewayServer extends UntypedServiceImplementation {
   getMappedRange: handleServerStreamingCall<GetMappedRangeRequest, GetMappedRangePage>;
   /** Execute multiple commands in one transaction with a single round-trip. */
   executePipeline: handleUnaryCall<ExecutePipelineRequest, ExecutePipelineResponse>;
+  /**
+   * Server-streaming: sends exactly one WatchResponse when the watched key changes,
+   * then closes the stream. Eliminates polling.
+   */
+  watch: handleServerStreamingCall<WatchRequest, WatchResponse>;
 }
 
 export interface FdbGatewayClient extends Client {
@@ -3543,6 +3696,16 @@ export interface FdbGatewayClient extends Client {
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: ExecutePipelineResponse) => void,
   ): ClientUnaryCall;
+  /**
+   * Server-streaming: sends exactly one WatchResponse when the watched key changes,
+   * then closes the stream. Eliminates polling.
+   */
+  watch(request: WatchRequest, options?: Partial<CallOptions>): ClientReadableStream<WatchResponse>;
+  watch(
+    request: WatchRequest,
+    metadata?: Metadata,
+    options?: Partial<CallOptions>,
+  ): ClientReadableStream<WatchResponse>;
 }
 
 export const FdbGatewayClient = makeGenericClientConstructor(

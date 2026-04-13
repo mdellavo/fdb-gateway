@@ -21,7 +21,7 @@ use crate::proto::{
     GetRangePage, GetRangeRequest, GetRequest, GetResponse, Key, KeyResult, KeyValue,
     MappedKeyValue as ProtoMappedKeyValue, MutateRequest, MutationType as ProtoMutationType,
     PingRequest, PingResponse, PipelineCommandResult, PipelineGetRangeResult, PipelineGetResult,
-    RollbackRequest, SetRequest,
+    RollbackRequest, SetRequest, WatchRequest, WatchResponse,
 };
 
 type TxnEntry = Arc<Mutex<Option<Transaction>>>;
@@ -35,6 +35,9 @@ type GetRangeResponseStream =
 
 type GetMappedRangeResponseStream =
     Pin<Box<dyn futures::Stream<Item = Result<GetMappedRangePage, Status>> + Send>>;
+
+type WatchResponseStream =
+    Pin<Box<dyn futures::Stream<Item = Result<WatchResponse, Status>> + Send>>;
 
 /// Returns the first two bytes of a FDB tuple-packed key as a lowercase hex
 /// string (e.g. `"0248"`), used as the `bucket` label on
@@ -1085,6 +1088,86 @@ impl FdbGateway for GatewayServer {
 
         self.metrics
             .record_rpc("execute_pipeline", start, result.is_ok());
+        result
+    }
+
+    // ---- Server-streaming watch ----
+
+    type WatchStream = WatchResponseStream;
+
+    async fn watch(
+        &self,
+        request: Request<WatchRequest>,
+    ) -> Result<Response<Self::WatchStream>, Status> {
+        let start = Instant::now();
+        let parent = parent_cx(&request);
+        let req = request.into_inner();
+
+        let span = tracing::info_span!(
+            "fdb.watch",
+            "rpc.system" = "grpc",
+            "rpc.service" = "FdbGateway",
+            "rpc.method" = "Watch",
+            "db.system" = "foundationdb",
+            "db.operation" = "watch",
+        );
+        span.set_parent(parent);
+
+        let result = (async {
+            let key = req
+                .key
+                .ok_or_else(|| Status::invalid_argument("missing key"))?;
+
+            // Create a short-lived transaction to register the watch.
+            let trx = if req.tenant_name.is_empty() {
+                self.db.create_trx()
+            } else {
+                self.db
+                    .open_tenant(req.tenant_name.as_bytes())
+                    .and_then(|t| t.create_trx())
+            }
+            .map_err(|e| {
+                self.metrics.fdb_errors.with_label_values(&["watch"]).inc();
+                Status::internal(e.to_string())
+            })?;
+
+            // Register the watch — returns a future that survives the transaction.
+            let watch_fut = trx.watch(&key.packed);
+
+            // Commit to activate the watch in FDB.
+            trx.commit().await.map_err(|e| {
+                self.metrics.fdb_errors.with_label_values(&["watch"]).inc();
+                Status::internal(e.to_string())
+            })?;
+
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<WatchResponse, Status>>(1);
+            let metrics = Arc::clone(&self.metrics);
+
+            tokio::spawn(
+                async move {
+                    match watch_fut.await {
+                        Ok(()) => {
+                            let _ = tx.send(Ok(WatchResponse {})).await;
+                            metrics.watches_fired.inc();
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(Status::internal(e.to_string()))).await;
+                        }
+                    }
+                    metrics.record_rpc("watch", start, true);
+                }
+                .instrument(span),
+            );
+
+            Ok(Response::new(
+                Box::pin(ReceiverStream::new(rx)) as WatchResponseStream
+            ))
+        })
+        .await;
+
+        if result.is_err() {
+            self.metrics.record_rpc("watch", start, false);
+        }
         result
     }
 }

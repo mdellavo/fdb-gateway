@@ -1522,3 +1522,106 @@ async fn sync_tenant_set_get() {
     .await
     .unwrap();
 }
+
+// ── Watch tests ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn async_watch_fires_on_key_change() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let k = Key::from(format!("watch-key-{}", Uuid::new_v4().simple()).into_bytes());
+    let v = Value::from("initial");
+
+    // Write an initial value so the key exists.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(k.clone(), v)]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Start the watch in the background.
+    let client2 = client.clone();
+    let k2 = k.clone();
+    let watch_task = tokio::spawn(async move { client2.watch(k2).await });
+
+    // Give the watch a moment to register before we modify the key.
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+
+    // Modify the key — this should fire the watch.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(k, Value::from("changed"))]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    // Watch should resolve within a reasonable timeout.
+    tokio::time::timeout(tokio::time::Duration::from_secs(10), watch_task)
+        .await
+        .expect("watch timed out")
+        .expect("task panicked")
+        .expect("watch returned error");
+}
+
+#[tokio::test]
+async fn async_watch_fires_on_new_key() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    // Watch a key that doesn't exist yet.
+    let k = Key::from(format!("watch-new-{}", Uuid::new_v4().simple()).into_bytes());
+
+    let client2 = client.clone();
+    let k2 = k.clone();
+    let watch_task = tokio::spawn(async move { client2.watch(k2).await });
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+
+    // Create the key — watch should fire.
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(k, Value::from("created"))]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    tokio::time::timeout(tokio::time::Duration::from_secs(10), watch_task)
+        .await
+        .expect("watch timed out")
+        .expect("task panicked")
+        .expect("watch returned error");
+}
+
+#[tokio::test]
+async fn sync_watch_fires_on_key_change() {
+    let addr = start_server().await;
+
+    // Write initial value via the async client.
+    let async_client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+    let k = Key::from(format!("sync-watch-{}", Uuid::new_v4().simple()).into_bytes());
+    let mut tr = async_client.begin().await.unwrap();
+    tr.set(&[(k.clone(), Value::from("initial"))])
+        .await
+        .unwrap();
+    tr.commit().await.unwrap();
+
+    // Run the blocking sync watch inside spawn_blocking (as all sync tests do).
+    let addr2 = addr.clone();
+    let k2 = k.clone();
+    let watch_task = tokio::task::spawn_blocking(move || {
+        let client = FdbGatewayClient::connect(format!("http://{addr2}")).unwrap();
+        client.watch(k2)
+    });
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+
+    // Modify the key — watch should fire.
+    let mut tr = async_client.begin().await.unwrap();
+    tr.set(&[(k, Value::from("changed"))]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    tokio::time::timeout(tokio::time::Duration::from_secs(10), watch_task)
+        .await
+        .expect("watch timed out")
+        .expect("task panicked")
+        .expect("watch returned error");
+}

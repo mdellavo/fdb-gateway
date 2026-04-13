@@ -3,7 +3,9 @@ import type { FdbGatewayClient as ProtoClient } from "./generated/fdb_gateway";
 import {
   BeginTransactionRequest,
   FdbGatewayClient as ProtoClientConstructor,
+  Key as ProtoKey,
   PingRequest,
+  WatchRequest,
 } from "./generated/fdb_gateway";
 import { PipelineBuilder } from "./pipeline";
 import { Transaction } from "./transaction";
@@ -241,6 +243,43 @@ export class FdbGatewayClient {
    */
   pipeline(): PipelineBuilder {
     return new PipelineBuilder(this.stub);
+  }
+
+  /**
+   * Resolve when the watched key changes in FDB.
+   *
+   * The gateway registers a watch on the key, commits a short-lived
+   * transaction to activate it, then delivers a single event when the key is
+   * set, cleared, or overwritten by any transaction. The returned `Promise`
+   * resolves at that point.
+   *
+   * @param key - The key to watch (raw `Key` bytes, no prefix applied).
+   * @param opts.tenant - Optional FDB tenant name.
+   *
+   * @example
+   * ```ts
+   * await client.watch(Key.pack("my-key"));
+   * // key has changed — re-read it
+   *
+   * // Cancel by racing with a timeout
+   * await Promise.race([
+   *   client.watch(Key.pack("flag")),
+   *   new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 30_000)),
+   * ]);
+   * ```
+   */
+  watch(key: Key, opts?: { tenant?: string }): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const stream = this.stub.watch(
+        WatchRequest.create({
+          key: ProtoKey.create({ packed: key.packed }),
+          tenantName: opts?.tenant ?? "",
+        }),
+      );
+      stream.on("data", () => resolve());
+      stream.on("end", () => reject(new Error("watch closed without event")));
+      stream.on("error", reject);
+    });
   }
 
   /**

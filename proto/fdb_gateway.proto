@@ -182,6 +182,16 @@ message PipelineCommandResult {
 message ExecutePipelineRequest  { repeated PipelineCommand       commands = 1; }
 message ExecutePipelineResponse { repeated PipelineCommandResult results  = 1; }
 
+// --- Watch ---
+
+message WatchRequest {
+  Key    key         = 1;
+  string tenant_name = 2; // empty = root keyspace; non-empty = FDB tenant-scoped watch
+}
+
+// Empty message — its arrival on the stream signals that the watched key changed.
+message WatchResponse {}
+
 service FdbGateway {
   rpc Ping (PingRequest) returns (PingResponse);
 
@@ -203,4 +213,8 @@ service FdbGateway {
 
   // Execute multiple commands in one transaction with a single round-trip.
   rpc ExecutePipeline (ExecutePipelineRequest) returns (ExecutePipelineResponse);
+
+  // Server-streaming: sends exactly one WatchResponse when the watched key changes,
+  // then closes the stream. Eliminates polling.
+  rpc Watch (WatchRequest) returns (stream WatchResponse);
 }

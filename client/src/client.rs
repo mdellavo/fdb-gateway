@@ -124,6 +124,20 @@ impl FdbGatewayClient {
         })
     }
 
+    /// Block until the given key changes in FDB, then return.
+    ///
+    /// See [`AsyncFdbGatewayClient::watch`] for full documentation.
+    pub fn watch(&self, key: crate::Key) -> Result<()> {
+        self.rt.block_on(self.inner.watch(key))
+    }
+
+    /// Watch a key inside an FDB tenant.
+    ///
+    /// See [`AsyncFdbGatewayClient::watch_with_tenant`] for full documentation.
+    pub fn watch_with_tenant(&self, key: crate::Key, tenant: &str) -> Result<()> {
+        self.rt.block_on(self.inner.watch_with_tenant(key, tenant))
+    }
+
     /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.
     ///
     /// Call [`PipelineBuilder`] methods to add commands, then call

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::interceptor::{BearerInterceptor, Stub};
 use crate::pipeline::PipelineBuilder;
 use crate::proto::fdb_gateway_client::FdbGatewayClient as ProtoClient;
-use crate::proto::{BeginTransactionRequest, PingRequest};
+use crate::proto::{BeginTransactionRequest, PingRequest, WatchRequest};
 use crate::types::Key;
 
 /// Async gRPC client for fdb-gateway.
@@ -226,6 +226,52 @@ impl AsyncFdbGatewayClient {
     /// ```
     pub fn pipeline(&self) -> PipelineBuilder {
         PipelineBuilder::new(self.stub.clone())
+    }
+
+    /// Block until the given key changes in FDB, then return.
+    ///
+    /// The gateway registers a watch on the key, commits a short-lived
+    /// transaction to activate it, then streams back a single event when the
+    /// key is modified (set, cleared, or overwritten) by any transaction.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example(client: fdb_gateway_client::AsyncFdbGatewayClient) -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::Key;
+    ///
+    /// client.watch(Key::from("my-key")).await?;
+    /// // key has changed — re-read it
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn watch(&self, key: Key) -> Result<()> {
+        self.watch_inner(key, String::new()).await
+    }
+
+    /// Watch a key inside an FDB tenant. See [`watch`](Self::watch) for details.
+    pub async fn watch_with_tenant(&self, key: Key, tenant: &str) -> Result<()> {
+        self.watch_inner(key, tenant.to_owned()).await
+    }
+
+    async fn watch_inner(&self, key: Key, tenant_name: String) -> Result<()> {
+        use tonic::Streaming;
+        let mut stream: Streaming<_> = self
+            .stub
+            .clone()
+            .watch(WatchRequest {
+                key: Some(crate::proto::Key {
+                    packed: key.into_bytes().to_vec(),
+                }),
+                tenant_name,
+            })
+            .await?
+            .into_inner();
+        stream
+            .message()
+            .await?
+            .ok_or_else(|| Error::Status(tonic::Status::internal("watch closed without event")))?;
+        Ok(())
     }
 
     /// Execute `f` inside a transaction, committing on success and retrying

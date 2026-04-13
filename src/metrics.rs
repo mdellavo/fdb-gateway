@@ -25,6 +25,8 @@ pub struct Metrics {
     pub key_writes: CounterVec,
     /// Transactions removed by the TTL reaper before explicit commit/rollback.
     pub transactions_reaped: Counter,
+    /// Total watches that have fired (key changed event delivered to client).
+    pub watches_fired: Counter,
 }
 
 impl Metrics {
@@ -97,6 +99,12 @@ impl Metrics {
         ))?;
         registry.register(Box::new(transactions_reaped.clone()))?;
 
+        let watches_fired = Counter::with_opts(Opts::new(
+            "fdb_gateway_watches_fired_total",
+            "Total key-change events delivered to Watch stream clients",
+        ))?;
+        registry.register(Box::new(watches_fired.clone()))?;
+
         Ok(Self {
             rpc_duration,
             active_transactions,
@@ -108,6 +116,7 @@ impl Metrics {
             range_results,
             key_writes,
             transactions_reaped,
+            watches_fired,
         })
     }
 
