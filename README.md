@@ -237,6 +237,7 @@ const [val] = await tr.get([Key.pack("k")]);
 const metrics = await tr.commit();
 // metrics.keysWritten === 1, metrics.keysRead === 1
 // metrics.commitLatencyMs > 0, metrics.conflictRetries === 0
+// metrics.versionstamp — 10-byte Buffer (8-byte commit version + 2-byte batch), null for read-only
 ```
 
 **TLS + JWT:**
@@ -508,6 +509,7 @@ tr.get([Key(["k"])])
 metrics = tr.commit()
 # metrics.keys_written == 1, metrics.keys_read == 1
 # metrics.commit_latency_ms > 0, metrics.conflict_retries == 0
+# metrics.versionstamp — 10-byte bytes (8-byte commit version + 2-byte batch), None for read-only
 ```
 
 **`@transactional`** — creates a transaction, commits, retries on FDB conflict:
@@ -805,6 +807,7 @@ tr.get(&[Key::from_tuple(("k",))]).await?;
 let metrics = tr.commit().await?;
 // metrics.keys_written == 1, metrics.keys_read == 1
 // metrics.commit_latency_ms > 0.0, metrics.conflict_retries == 0
+// metrics.versionstamp — Some(10-byte Bytes): 8-byte commit version + 2-byte batch; None for read-only
 ```
 
 **Keyspace prefixes** — scope a transaction to a namespace so all keys are automatically prefixed:
@@ -1284,7 +1287,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [x] **Snapshot reads** — optional flag on `Get`/`GetRange` to skip conflict tracking for read-heavy workloads
 - [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
 - [x] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
-- [ ] **Versionstamp read** — `GetVersionstamp` RPC to retrieve the committed versionstamp after a transaction; enables building monotonic event cursors
+- [x] **Versionstamp read** — `commit()` returns the 10-byte committed versionstamp (8-byte version + 2-byte batch order); `None`/`null` for read-only transactions; enables building monotonic event cursors
 - [ ] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
 
 ### Observability
