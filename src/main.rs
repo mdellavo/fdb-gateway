@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::routing::get;
 use prometheus::{Registry, TextEncoder};
+use tokio::sync::watch;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -67,14 +68,12 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:9090".to_string())
         .parse()?;
 
-    tokio::spawn(metrics_server(
-        metrics_addr,
-        Arc::clone(&registry),
-        health_db,
-    ));
-
     let svc = GatewayServer::new(db, metrics);
     let auth_interceptor = AuthInterceptor::from_env();
+
+    // Keep a handle to the transaction map so we can drain it after the gRPC
+    // server has fully drained in-flight RPCs.
+    let transactions = Arc::clone(&svc.transactions);
 
     let addr: SocketAddr = std::env::var("LISTEN_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:50051".to_string())
@@ -83,6 +82,17 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("fdb-gateway listening on {}", addr);
     tracing::info!("metrics listening on http://{}/metrics", metrics_addr);
 
+    // Shutdown channel: gRPC server sends `true` once a signal is received so
+    // the metrics server can also stop gracefully.
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    tokio::spawn(metrics_server(
+        metrics_addr,
+        Arc::clone(&registry),
+        health_db,
+        shutdown_rx,
+    ));
+
     // TracingInterceptor (outer) runs first: extracts traceparent and stores
     // the OTel Context in request extensions before auth runs.
     let mut builder =
@@ -90,6 +100,15 @@ async fn main() -> anyhow::Result<()> {
 
     // Wrap the gateway service with the auth interceptor (inner layer).
     let gateway_svc = FdbGatewayServer::with_interceptor(svc, auth_interceptor);
+
+    // `serve_with_shutdown` stops accepting new connections when the signal
+    // future resolves, then waits for all in-flight RPCs to complete before
+    // returning. Open transactions are drained afterwards.
+    let signal = async move {
+        shutdown_signal().await;
+        // Notify the metrics server.
+        let _ = shutdown_tx.send(true);
+    };
 
     match (
         std::env::var("TLS_CERT_FILE").ok(),
@@ -104,16 +123,30 @@ async fn main() -> anyhow::Result<()> {
             builder
                 .tls_config(tls)?
                 .add_service(gateway_svc)
-                .serve(addr)
+                .serve_with_shutdown(addr, signal)
                 .await?;
         }
         (None, None) => {
             tracing::info!("TLS not configured, serving plaintext");
-            builder.add_service(gateway_svc).serve(addr).await?;
+            builder
+                .add_service(gateway_svc)
+                .serve_with_shutdown(addr, signal)
+                .await?;
         }
         _ => {
             anyhow::bail!("TLS_CERT_FILE and TLS_KEY_FILE must both be set or both be unset");
         }
+    }
+
+    // All in-flight RPCs have finished. Roll back any transactions that were
+    // open when the signal arrived (e.g. client disconnected mid-flight).
+    // Dropping a foundationdb::Transaction causes the FDB C client to abort it.
+    let open = transactions.len();
+    if open > 0 {
+        tracing::info!("shutdown: rolling back {open} open transaction(s)");
+        transactions.clear();
+    } else {
+        tracing::info!("shutdown: no open transactions");
     }
 
     // Flush any buffered spans before exit.
@@ -123,10 +156,16 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    tracing::info!("fdb-gateway stopped");
     Ok(())
 }
 
-async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>, db: foundationdb::Database) {
+async fn metrics_server(
+    addr: SocketAddr,
+    registry: Arc<Registry>,
+    db: foundationdb::Database,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let db = Arc::new(db);
     let app = axum::Router::new()
         .route(
@@ -172,6 +211,34 @@ async fn metrics_server(addr: SocketAddr, registry: Arc<Registry>, db: foundatio
         .await
         .expect("failed to bind metrics address");
     axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.wait_for(|v| *v).await;
+        })
         .await
         .expect("metrics server failed");
+}
+
+/// Resolves when SIGTERM or SIGINT is received.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c  => { tracing::info!("received SIGINT — shutting down"); },
+        _ = terminate => { tracing::info!("received SIGTERM — shutting down"); },
+    }
 }
