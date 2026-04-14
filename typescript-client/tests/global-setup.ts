@@ -43,6 +43,15 @@ export default async function globalSetup(): Promise<void> {
   // Make the address available to all test files via process.env.
   process.env.GATEWAY_ADDRESS = `${host}:${port}`;
   console.log(`\n[globalSetup] Gateway ready at ${host}:${port}`);
+
+  // Expose the FDB container name so tests that need to run fdbcli commands
+  // (e.g. tenant creation) can use `docker exec <name>` rather than
+  // `docker compose exec fdb`, which only works when the default compose
+  // project is running.
+  // Use the container ID (not the short name) so `docker exec` can find it
+  // regardless of which project name testcontainers chose.
+  const fdbContainer = started.getContainer("fdb-1");
+  process.env.FDB_CONTAINER_ID = fdbContainer.getId();
 }
 
 function waitForPort(host: string, port: number, timeoutMs: number): Promise<void> {

@@ -7,10 +7,23 @@ const REPO_ROOT = path.resolve(__dirname, "../../");
 
 function createFdbTenant(name: string): void {
   // Tenant mode is enabled at cluster init (configure tenant_mode=optional_experimental).
-  execSync(`docker compose exec -T fdb fdbcli --exec "tenant create ${name}"`, {
-    cwd: REPO_ROOT,
-    stdio: "pipe",
-  });
+  // When testcontainers manages the stack the FDB container runs under a
+  // random project name, so `docker compose exec` won't find it.  Use
+  // `docker exec <container>` instead when the container name is known.
+  const containerId = process.env.FDB_CONTAINER_ID;
+  if (containerId) {
+    // testcontainers manages the stack — use the container ID directly so
+    // we don't need to know the docker-compose project name.
+    execSync(`docker exec ${containerId} fdbcli --exec "tenant create ${name}"`, {
+      stdio: "pipe",
+    });
+  } else {
+    // Running against a pre-existing stack started with `docker compose up`.
+    execSync(`docker compose exec -T fdb fdbcli --exec "tenant create ${name}"`, {
+      cwd: REPO_ROOT,
+      stdio: "pipe",
+    });
+  }
 }
 
 let client: FdbGatewayClient;

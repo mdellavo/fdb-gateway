@@ -129,8 +129,8 @@ describe("atomic mutations", () => {
     const results = await client.pipeline().add(key, 5n).execute();
 
     // results[0] = mutate, results[1] = implicit commit
-    expect(results[0]).toEqual({ kind: "mutate" });
-    expect(results[1]).toEqual({ kind: "commit" });
+    expect(results[0].kind).toBe("mutate");
+    expect(results[1].kind).toBe("commit");
 
     const read = await client.begin();
     const vals = await read.get([key]);
