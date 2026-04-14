@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, key watches, per-transaction metrics, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -278,6 +278,23 @@ await client.watch(Key.pack("flag"), { tenant: "myapp" });
 ```
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
+
+**Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
+
+```typescript
+// Capture the current read version
+const tr1 = await client.begin();
+const version = await tr1.getReadVersion();
+await tr1.rollback();
+
+// Pin a second transaction to the same version — both see identical data
+const tr2 = await client.begin();
+await tr2.setReadVersion(version);
+const [val] = await tr2.get([Key.pack("counter")]);
+await tr2.rollback();
+```
+
+`getReadVersion()` forces a GRV fetch from the FDB sequencer if needed and returns the version as a `number`. `setReadVersion(version)` bypasses the sequencer entirely — the transaction sees the database exactly as it was at that version.
 
 ### Python
 
@@ -606,6 +623,32 @@ async with AsyncFdbGatewayClient("localhost:50051") as ac:
 ```
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
+
+**Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
+
+```python
+# Capture the current read version
+with client.start_transaction() as tr:
+    version = tr.get_read_version()
+
+# Pin a second transaction to the same version — both see identical data
+with client.start_transaction() as tr:
+    tr.set_read_version(version)
+    results = tr.get([Key(["counter"])])
+```
+
+`get_read_version()` forces a GRV fetch from the FDB sequencer if needed and returns the version as an `int`. `set_read_version(version)` bypasses the sequencer — the transaction sees the database exactly as it was at that version.
+
+Async variant:
+
+```python
+async with await client.start_transaction() as tr:
+    version = await tr.get_read_version()
+
+async with await client.start_transaction() as tr:
+    await tr.set_read_version(version)
+    results = await tr.get([Key(["counter"])])
+```
 
 ### Rust
 
@@ -937,6 +980,25 @@ tokio::time::timeout(
 The sync client exposes the same methods: `client.watch(key) -> Result<()>` and `client.watch_with_tenant(key, tenant) -> Result<()>`.
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
+
+**Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
+
+```rust
+// Capture the current read version
+let mut tr = client.begin().await?;
+let version = tr.get_read_version().await?;
+tr.rollback().await?;
+
+// Pin a second transaction to the same version — both see identical data
+let mut tr2 = client.begin().await?;
+tr2.set_read_version(version).await?;
+let vals = tr2.get(&[Key::from_tuple(("counter",))]).await?;
+tr2.rollback().await?;
+```
+
+`get_read_version() -> Result<i64>` forces a GRV fetch from the FDB sequencer if needed. `set_read_version(version: i64)` bypasses the sequencer — the transaction sees the database exactly as it was at that version.
+
+The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>` and `tr.set_read_version(version) -> Result<()>`.
 
 ## Development
 
@@ -1288,7 +1350,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [x] **Mapped-range scans** — `GetMappedRange` RPC exposes FDB 7.1+ `fdb_transaction_get_mapped_range` for server-side secondary-index lookups in one round-trip
 - [x] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 - [x] **Versionstamp read** — `commit()` returns the 10-byte committed versionstamp (8-byte version + 2-byte batch order); `None`/`null` for read-only transactions; enables building monotonic event cursors
-- [ ] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
+- [x] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
 
 ### Observability
 - [x] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
@@ -1302,7 +1364,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 ### Reliability & Operations
 - [x] **Transaction TTL reaper** — background task to expire and roll back transactions idle for more than 5.5 seconds, bounding `DashMap` memory growth
 - [ ] **Rate limiting** — per-client / per-JWT-subject token-bucket rate limiting via Tower middleware
-- [ ] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
+- [x] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
 - [ ] **Write-path health check** — extend `/healthz/ready` to verify the write path, not just read version
 - [ ] **Adaptive back-pressure** — monitor `cluster.qos.worst_queue_bytes_storage_server` via the status exporter and automatically apply per-client write throttling at the gateway before FDB's ratekeeper is forced to reject transactions
 - [ ] **Circuit breaker** — trip to an open state when FDB error rates exceed a threshold; return `UNAVAILABLE` immediately rather than queuing RPCs that will time out, preventing cascade overload during FDB brownouts
