@@ -33,11 +33,39 @@ openssl x509 -req \
 
 rm "$CERTS_DIR/server.csr"
 
+# Client key + CSR (for mTLS)
+openssl genrsa -out "$CERTS_DIR/client.key" 4096
+openssl req -new \
+  -key "$CERTS_DIR/client.key" \
+  -out "$CERTS_DIR/client.csr" \
+  -subj "/CN=fdb-gateway-dev-client"
+
+# Sign client cert with the same CA
+openssl x509 -req \
+  -in "$CERTS_DIR/client.csr" \
+  -CA "$CERTS_DIR/ca.crt" \
+  -CAkey "$CERTS_DIR/ca.key" \
+  -CAcreateserial \
+  -out "$CERTS_DIR/client.crt" \
+  -days 365
+
+rm "$CERTS_DIR/client.csr"
+
 echo ""
 echo "Done:"
-echo "  certs/ca.crt     — CA cert (pass as root_certificates to Python client)"
+echo "  certs/ca.crt     — CA cert (trusted by both server and client)"
 echo "  certs/server.crt — Server cert"
 echo "  certs/server.key — Server key (keep secret)"
+echo "  certs/client.crt — Client cert (present for mTLS)"
+echo "  certs/client.key — Client key (keep secret)"
 echo ""
-echo "Start gateway with TLS:"
+echo "Start gateway with one-way TLS:"
 echo "  TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key cargo run"
+echo ""
+echo "Start gateway with mTLS (clients must present a cert):"
+echo "  TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key \\"
+echo "  TLS_CLIENT_CA_FILE=certs/ca.crt cargo run"
+echo ""
+echo "Connect CLI with mTLS:"
+echo "  fdb-gateway-cli --tls-ca certs/ca.crt \\"
+echo "    --tls-cert certs/client.crt --tls-key certs/client.key ping"

@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, mTLS, and JWT auth.
 
 ### TypeScript / Node.js
 
@@ -1011,10 +1011,11 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `METRICS_ADDR` | `0.0.0.0:9090` | Prometheus `/metrics` HTTP listen address |
 | `TLS_CERT_FILE` | _(unset)_ | Path to TLS certificate PEM. Must be set together with `TLS_KEY_FILE` to enable TLS. |
 | `TLS_KEY_FILE` | _(unset)_ | Path to TLS private key PEM. |
+| `TLS_CLIENT_CA_FILE` | _(unset)_ | Path to PEM CA that client certificates must be signed by. Requires `TLS_CERT_FILE`/`TLS_KEY_FILE`. When set, mTLS is enforced — clients that do not present a valid cert are rejected. |
 | `JWT_SECRET` | _(unset)_ | HS256 signing secret. When set, every gRPC call must carry `Authorization: Bearer <token>`. |
 | `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
 
-### TLS
+### TLS and mTLS
 
 TLS is opt-in. Set both `TLS_CERT_FILE` and `TLS_KEY_FILE` to enable it; omit both for plaintext. Setting only one is an error.
 
@@ -1022,16 +1023,26 @@ The server uses rustls, which requires certificates to include a Subject Alterna
 
 ```bash
 bash scripts/gen-dev-certs.sh
-# writes certs/ca.crt, certs/server.crt, certs/server.key  (certs/ is gitignored)
+# writes certs/ca.crt, certs/server.crt, certs/server.key,
+#        certs/client.crt, certs/client.key  (certs/ is gitignored)
 ```
 
-Start the gateway with TLS:
+**One-way TLS** — server authenticates to client:
 
 ```bash
 TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key cargo run
 ```
 
-Connect from the clients:
+**Mutual TLS (mTLS)** — server also requires clients to present a certificate signed by a trusted CA:
+
+```bash
+TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key \
+TLS_CLIENT_CA_FILE=certs/ca.crt cargo run
+```
+
+When `TLS_CLIENT_CA_FILE` is set, the server rejects any connection that does not present a valid client certificate.
+
+Connect from the clients (one-way TLS):
 
 ```python
 # Python
@@ -1051,6 +1062,29 @@ const client = FdbGatewayClient.connect("localhost:50051", { tlsCa: fs.readFileS
 ```rust
 // Rust
 let client = AsyncFdbGatewayClient::connect_tls("https://localhost:50051", include_bytes!("../../certs/ca.crt")).await?;
+```
+
+Connect with mTLS (Rust client and CLI):
+
+```rust
+// Rust — present client cert + key alongside the CA
+let client = AsyncFdbGatewayClient::connect_mtls(
+    "https://localhost:50051",
+    include_bytes!("../../certs/ca.crt"),
+    include_bytes!("../../certs/client.crt"),
+    include_bytes!("../../certs/client.key"),
+).await?;
+```
+
+```bash
+# CLI
+fdb-gateway-cli \
+  --tls-ca certs/ca.crt \
+  --tls-cert certs/client.crt \
+  --tls-key certs/client.key \
+  ping
+# or via environment variables:
+# FDB_GATEWAY_CA=certs/ca.crt FDB_GATEWAY_CERT=certs/client.crt FDB_GATEWAY_KEY=certs/client.key
 ```
 
 ### JWT authentication
@@ -1370,7 +1404,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [ ] **Circuit breaker** — trip to an open state when FDB error rates exceed a threshold; return `UNAVAILABLE` immediately rather than queuing RPCs that will time out, preventing cascade overload during FDB brownouts
 
 ### Security
-- [ ] **mTLS** — mutual TLS so clients present certificates validated against a CA
+- [x] **mTLS** — mutual TLS so clients present certificates validated against a CA
 - [ ] **RBAC** — map JWT claims to allowed key prefixes; enforce at the gateway before touching FDB
 - [ ] **Value encryption** — transparent AES-256-GCM encryption of values at the gateway layer
 - [ ] **Audit log** — append-only log of every write and delete with timestamp, JWT subject, key, and operation; supports compliance requirements without FDB-level auditing

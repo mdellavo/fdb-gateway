@@ -2,7 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 use std::time::Instant;
 
-use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 use crate::async_transaction::AsyncTransaction;
 use crate::error::{Error, Result};
@@ -63,6 +63,29 @@ impl AsyncFdbGatewayClient {
     /// `scripts/gen-dev-certs.sh`). `addr` should use `https://`.
     pub async fn connect_tls(addr: impl Into<String>, ca_cert_pem: &[u8]) -> Result<Self> {
         let tls = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca_cert_pem));
+        let channel = Channel::from_shared(addr.into())
+            .map_err(|e| Error::InvalidUri(e.to_string()))?
+            .tls_config(tls)?
+            .connect()
+            .await?;
+        Ok(Self::from_channel(channel, None))
+    }
+
+    /// Connect with mutual TLS (mTLS): verify the server against `ca_cert_pem`
+    /// and present `client_cert_pem` / `client_key_pem` as the client identity.
+    ///
+    /// Use this when the server is configured with `TLS_CLIENT_CA_FILE` and
+    /// requires clients to authenticate with a certificate. `addr` should use
+    /// `https://`.
+    pub async fn connect_mtls(
+        addr: impl Into<String>,
+        ca_cert_pem: &[u8],
+        client_cert_pem: &[u8],
+        client_key_pem: &[u8],
+    ) -> Result<Self> {
+        let tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(ca_cert_pem))
+            .identity(Identity::from_pem(client_cert_pem, client_key_pem));
         let channel = Channel::from_shared(addr.into())
             .map_err(|e| Error::InvalidUri(e.to_string()))?
             .tls_config(tls)?

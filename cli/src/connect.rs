@@ -4,14 +4,26 @@ use fdb_gateway_client::AsyncFdbGatewayClient;
 use crate::GlobalOpts;
 
 pub async fn connect(opts: &GlobalOpts) -> anyhow::Result<AsyncFdbGatewayClient> {
-    let client = match &opts.tls_ca {
-        Some(path) => {
-            let pem = tokio::fs::read(path)
+    let client = match (&opts.tls_ca, &opts.tls_cert, &opts.tls_key) {
+        (Some(ca), Some(cert), Some(key)) => {
+            let ca_pem = tokio::fs::read(ca)
                 .await
-                .with_context(|| format!("read CA cert {}", path.display()))?;
+                .with_context(|| format!("read CA cert {}", ca.display()))?;
+            let cert_pem = tokio::fs::read(cert)
+                .await
+                .with_context(|| format!("read client cert {}", cert.display()))?;
+            let key_pem = tokio::fs::read(key)
+                .await
+                .with_context(|| format!("read client key {}", key.display()))?;
+            AsyncFdbGatewayClient::connect_mtls(&opts.addr, &ca_pem, &cert_pem, &key_pem).await
+        }
+        (Some(ca), None, None) => {
+            let pem = tokio::fs::read(ca)
+                .await
+                .with_context(|| format!("read CA cert {}", ca.display()))?;
             AsyncFdbGatewayClient::connect_tls(&opts.addr, &pem).await
         }
-        None => AsyncFdbGatewayClient::connect(&opts.addr).await,
+        _ => AsyncFdbGatewayClient::connect(&opts.addr).await,
     }
     .with_context(|| format!("connect to {}", opts.addr))?;
 

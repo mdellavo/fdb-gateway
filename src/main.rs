@@ -13,7 +13,7 @@ use fdb_gateway::metrics::Metrics;
 use fdb_gateway::otel::{init_tracer, TracingInterceptor};
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
-use tonic::transport::{Identity, ServerTlsConfig};
+use tonic::transport::{Certificate, Identity, ServerTlsConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -118,8 +118,16 @@ async fn main() -> anyhow::Result<()> {
             let cert = tokio::fs::read(&cert_path).await?;
             let key = tokio::fs::read(&key_path).await?;
             let identity = Identity::from_pem(cert, key);
-            let tls = ServerTlsConfig::new().identity(identity);
-            tracing::info!("TLS enabled (cert: {cert_path}, key: {key_path})");
+            let mut tls = ServerTlsConfig::new().identity(identity);
+            if let Ok(ca_path) = std::env::var("TLS_CLIENT_CA_FILE") {
+                let ca_pem = tokio::fs::read(&ca_path).await?;
+                tls = tls.client_ca_root(Certificate::from_pem(ca_pem));
+                tracing::info!(
+                    "mTLS enabled (cert: {cert_path}, key: {key_path}, client CA: {ca_path})"
+                );
+            } else {
+                tracing::info!("TLS enabled (cert: {cert_path}, key: {key_path})");
+            }
             builder
                 .tls_config(tls)?
                 .add_service(gateway_svc)

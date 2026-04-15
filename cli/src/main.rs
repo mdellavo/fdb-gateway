@@ -39,9 +39,29 @@ pub struct GlobalOpts {
     )]
     pub addr: String,
 
-    /// Path to PEM CA certificate; enables TLS
+    /// Path to PEM CA certificate; enables TLS (or mTLS when --tls-cert and --tls-key are also set)
     #[arg(long, env = "FDB_GATEWAY_CA", global = true)]
     pub tls_ca: Option<PathBuf>,
+
+    /// Path to PEM client certificate for mTLS; requires --tls-ca and --tls-key
+    #[arg(
+        long,
+        env = "FDB_GATEWAY_CERT",
+        requires = "tls_ca",
+        requires = "tls_key",
+        global = true
+    )]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Path to PEM client private key for mTLS; requires --tls-ca and --tls-cert
+    #[arg(
+        long,
+        env = "FDB_GATEWAY_KEY",
+        requires = "tls_ca",
+        requires = "tls_cert",
+        global = true
+    )]
+    pub tls_key: Option<PathBuf>,
 
     /// Bearer token for JWT authentication
     #[arg(long, env = "FDB_GATEWAY_TOKEN", global = true)]
