@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, mTLS, and JWT auth.
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, mTLS, JWT auth, and message compression (gzip/zstd).
 
 ### TypeScript / Node.js
 

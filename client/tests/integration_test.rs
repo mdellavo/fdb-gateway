@@ -22,6 +22,7 @@ use futures::StreamExt;
 use prometheus::Registry;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::codec::CompressionEncoding;
 use uuid::Uuid;
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
@@ -57,7 +58,13 @@ async fn start_server() -> String {
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(FdbGatewayServer::new(svc))
+            .add_service(
+                FdbGatewayServer::new(svc)
+                    .accept_compressed(CompressionEncoding::Gzip)
+                    .accept_compressed(CompressionEncoding::Zstd)
+                    .send_compressed(CompressionEncoding::Gzip)
+                    .send_compressed(CompressionEncoding::Zstd),
+            )
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .expect("server error");
@@ -1799,4 +1806,34 @@ async fn set_read_version_pins_snapshot() {
         Some(Value::from("v1")),
         "pinned transaction should see v1, not v2"
     );
+}
+
+// ── Compression ───────────────────────────────────────────────────────────────
+
+/// Round-trip a 64 KB value to verify that gzip-compressed messages are
+/// correctly sent and received end-to-end.  The value is highly compressible
+/// (single repeated byte) so this exercises both encode and decode paths.
+#[tokio::test]
+async fn large_value_compression_roundtrip() {
+    let addr = start_server().await;
+    let client = AsyncFdbGatewayClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    let key = {
+        let mut k = prefix();
+        k.push(0x00);
+        Key::from(k)
+    };
+    let large_val = Value::from(vec![0x42u8; 64 * 1024]);
+
+    let mut tr = client.begin().await.unwrap();
+    tr.set(&[(key.clone(), large_val.clone())]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    let mut tr = client.begin().await.unwrap();
+    let results = tr.get(&[key]).await.unwrap();
+    tr.commit().await.unwrap();
+
+    assert_eq!(results[0], Some(large_val));
 }

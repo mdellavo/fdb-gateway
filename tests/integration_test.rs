@@ -19,6 +19,7 @@ use fdb_gateway::server::GatewayServer;
 use prometheus::Registry;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::codec::CompressionEncoding;
 
 // ---- Test helpers ----
 
@@ -61,7 +62,13 @@ async fn start_server() -> String {
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(FdbGatewayServer::new(svc))
+            .add_service(
+                FdbGatewayServer::new(svc)
+                    .accept_compressed(CompressionEncoding::Gzip)
+                    .accept_compressed(CompressionEncoding::Zstd)
+                    .send_compressed(CompressionEncoding::Gzip)
+                    .send_compressed(CompressionEncoding::Zstd),
+            )
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .expect("server error");
@@ -105,7 +112,13 @@ async fn start_server_inspectable() -> (
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(FdbGatewayServer::new(svc))
+            .add_service(
+                FdbGatewayServer::new(svc)
+                    .accept_compressed(CompressionEncoding::Gzip)
+                    .accept_compressed(CompressionEncoding::Zstd)
+                    .send_compressed(CompressionEncoding::Gzip)
+                    .send_compressed(CompressionEncoding::Zstd),
+            )
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .expect("server error");
