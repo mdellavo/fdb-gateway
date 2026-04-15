@@ -5,7 +5,7 @@ edition = "2021"
 description = "Rust client library for the fdb-gateway gRPC service (sync + async)"
 
 [dependencies]
-tonic        = { version = "0.12", features = ["transport", "tls"] }
+tonic        = { version = "0.12", features = ["transport", "tls", "gzip", "zstd"] }
 prost        = "0.13"
 tokio        = { version = "1", features = ["rt", "rt-multi-thread"] }
 bytes        = "1"

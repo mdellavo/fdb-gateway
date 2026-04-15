@@ -2,6 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 use std::time::Instant;
 
+use tonic::codec::CompressionEncoding;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 use crate::async_transaction::AsyncTransaction;
@@ -101,7 +102,10 @@ impl AsyncFdbGatewayClient {
     }
 
     fn from_channel(channel: Channel, token: Option<String>) -> Self {
-        let stub = ProtoClient::with_interceptor(channel.clone(), BearerInterceptor(token));
+        let stub = ProtoClient::with_interceptor(channel.clone(), BearerInterceptor(token))
+            .accept_compressed(CompressionEncoding::Gzip)
+            .accept_compressed(CompressionEncoding::Zstd)
+            .send_compressed(CompressionEncoding::Gzip);
         Self { stub, channel }
     }
 

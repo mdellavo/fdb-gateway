@@ -37,9 +37,9 @@ class FdbGatewayClient:
         token: str | None = None,
     ) -> None:
         if credentials is not None:
-            channel = grpc.secure_channel(address, credentials)
+            channel = grpc.secure_channel(address, credentials, compression=grpc.Compression.Gzip)
         else:
-            channel = grpc.insecure_channel(address)
+            channel = grpc.insecure_channel(address, compression=grpc.Compression.Gzip)
         if token is not None:
             channel = grpc.intercept_channel(channel, _BearerInterceptor(token))
         self._channel = channel

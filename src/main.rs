@@ -14,6 +14,7 @@ use fdb_gateway::metrics::Metrics;
 use fdb_gateway::otel::{init_tracer, TracingInterceptor};
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
+use tonic::codec::CompressionEncoding;
 use tonic::transport::{Certificate, Identity, ServerTlsConfig};
 
 #[tokio::main]
@@ -100,11 +101,19 @@ async fn main() -> anyhow::Result<()> {
 
     // TracingInterceptor (outer) runs first: extracts traceparent and stores
     // the OTel Context in request extensions before auth runs.
-    let mut builder =
-        tonic::transport::Server::builder().layer(tonic::service::interceptor(TracingInterceptor));
+    let mut builder = tonic::transport::Server::builder()
+        .layer(tonic::service::interceptor(TracingInterceptor))
+        .layer(tonic::service::interceptor(auth_interceptor));
 
-    // Wrap the gateway service with the auth interceptor (inner layer).
-    let gateway_svc = FdbGatewayServer::with_interceptor(svc, auth_interceptor);
+    // Enable gzip and zstd compression on the service.  The server will:
+    //   • accept compressed requests from clients that send them, and
+    //   • compress responses when the client advertises it can accept them
+    //     (via the grpc-accept-encoding request header).
+    let gateway_svc = FdbGatewayServer::new(svc)
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .send_compressed(CompressionEncoding::Gzip)
+        .send_compressed(CompressionEncoding::Zstd);
 
     // `serve_with_shutdown` stops accepting new connections when the signal
     // future resolves, then waits for all in-flight RPCs to complete before

@@ -124,7 +124,10 @@ export class FdbGatewayClient {
     if (callCreds) {
       creds = grpc.credentials.combineChannelCredentials(creds, callCreds);
     }
-    this.stub = new ProtoClientConstructor(address, creds);
+    const channelOpts: grpc.ChannelOptions = {
+      "grpc.default_compression_algorithm": grpc.compressionAlgorithms.gzip,
+    };
+    this.stub = new ProtoClientConstructor(address, creds, channelOpts);
   }
 
   /**

@@ -36,9 +36,13 @@ class AsyncFdbGatewayClient:
     ) -> None:
         interceptors = [_AsyncBearerInterceptor(token)] if token is not None else []
         if credentials is not None:
-            self._channel = grpc.aio.secure_channel(address, credentials, interceptors=interceptors)
+            self._channel = grpc.aio.secure_channel(
+                address, credentials, interceptors=interceptors, compression=grpc.Compression.Gzip
+            )
         else:
-            self._channel = grpc.aio.insecure_channel(address, interceptors=interceptors)
+            self._channel = grpc.aio.insecure_channel(
+                address, interceptors=interceptors, compression=grpc.Compression.Gzip
+            )
         self._stub = pb2_grpc.FdbGatewayStub(self._channel)
 
     async def ping(self) -> float:

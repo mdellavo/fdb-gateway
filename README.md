@@ -1470,6 +1470,19 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
 OTEL_SERVICE_NAME=fdb-gateway
 ```
 
+### Compression
+
+The gateway accepts and sends compressed gRPC messages using gzip and zstd. Compression is negotiated automatically at the HTTP/2 layer — no configuration required.
+
+**How it works:**
+
+- The server accepts compressed requests from any client that sends them (gzip or zstd).
+- The server compresses responses when the client advertises it can accept compression via the `grpc-accept-encoding` request header.
+- The Rust client sends requests compressed with gzip and accepts both gzip and zstd responses.
+- The Python and TypeScript clients request gzip compression channel-wide.
+
+Compression is most effective for large values (multi-KB blobs, serialised protobuf, JSON payloads). For small keys and values the overhead may outweigh the savings.
+
 ### Prometheus metrics
 
 All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://localhost:9090/metrics`).
@@ -1528,7 +1541,7 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 ### Developer Experience
 - [ ] **gRPC-Web / HTTP+JSON transcoding** — expose operations over HTTP/JSON for browser clients and curl
 - [ ] **Cursor-based pagination** — stateless page-token alternative to streaming `GetRange`
-- [ ] **Compression** — gRPC message compression (`gzip`/`zstd`) for large-value workloads via tonic `CompressionEncoding`
+- [x] **Compression** — gRPC message compression (`gzip`/`zstd`) for large-value workloads via tonic `CompressionEncoding`
 - [ ] **Additional language SDKs** — Go, Java, Ruby clients following the existing pattern
 - [ ] **Schema registry** — optional key-to-protobuf-schema mapping stored in a reserved FDB keyspace; gateway validates and decodes values on read for debugging and introspection
 - [ ] **CLI tool** — a `fdb-gateway-cli` binary wrapping common operations (get, set, scan, delete, ping, status) for use in scripts and CI without writing code

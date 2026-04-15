@@ -364,8 +364,10 @@ async fn test_get_range_streaming() {
     let addr = start_server().await;
     let mut c = make_client(&addr).await;
 
-    // Use a UUID prefix so this test is isolated from others.
-    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+    // Use a UUID prefix so this test is isolated from others.  Prefixed with
+    // \x01 to guarantee the range never starts with \xFF (FDB system keyspace).
+    let mut prefix = vec![0x01u8];
+    prefix.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
 
     // Write 50 keys: prefix + [i as u8]
     let txn_id = c
@@ -447,7 +449,8 @@ async fn test_get_range_with_limit() {
     let addr = start_server().await;
     let mut c = make_client(&addr).await;
 
-    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let mut prefix = vec![0x01u8];
+    prefix.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
 
     // Write 20 keys
     let txn_id = c
@@ -524,7 +527,8 @@ async fn test_get_range_descending() {
     let addr = start_server().await;
     let mut c = make_client(&addr).await;
 
-    let prefix = uuid::Uuid::new_v4().as_bytes().to_vec();
+    let mut prefix = vec![0x01u8];
+    prefix.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
 
     // Write 10 keys
     let txn_id = c
