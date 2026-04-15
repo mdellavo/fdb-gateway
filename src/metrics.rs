@@ -27,6 +27,12 @@ pub struct Metrics {
     pub transactions_reaped: Counter,
     /// Total watches that have fired (key changed event delivered to client).
     pub watches_fired: Counter,
+    /// Current circuit breaker state: 0 = closed, 1 = half-open, 2 = open.
+    pub circuit_breaker_state: Gauge,
+    /// Requests rejected immediately because the circuit breaker is open.
+    pub circuit_breaker_rejections: Counter,
+    /// Number of times the circuit breaker has tripped to the open state.
+    pub circuit_breaker_trips: Counter,
 }
 
 impl Metrics {
@@ -105,6 +111,24 @@ impl Metrics {
         ))?;
         registry.register(Box::new(watches_fired.clone()))?;
 
+        let circuit_breaker_state = Gauge::with_opts(Opts::new(
+            "fdb_gateway_circuit_breaker_state",
+            "Circuit breaker state: 0=closed, 1=half-open, 2=open",
+        ))?;
+        registry.register(Box::new(circuit_breaker_state.clone()))?;
+
+        let circuit_breaker_rejections = Counter::with_opts(Opts::new(
+            "fdb_gateway_circuit_breaker_rejections_total",
+            "Requests rejected immediately because the circuit breaker is open",
+        ))?;
+        registry.register(Box::new(circuit_breaker_rejections.clone()))?;
+
+        let circuit_breaker_trips = Counter::with_opts(Opts::new(
+            "fdb_gateway_circuit_breaker_trips_total",
+            "Number of times the circuit breaker has tripped to the open state",
+        ))?;
+        registry.register(Box::new(circuit_breaker_trips.clone()))?;
+
         Ok(Self {
             rpc_duration,
             active_transactions,
@@ -117,6 +141,9 @@ impl Metrics {
             key_writes,
             transactions_reaped,
             watches_fired,
+            circuit_breaker_state,
+            circuit_breaker_rejections,
+            circuit_breaker_trips,
         })
     }
 

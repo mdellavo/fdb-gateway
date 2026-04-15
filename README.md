@@ -1013,6 +1013,9 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `TLS_KEY_FILE` | _(unset)_ | Path to TLS private key PEM. |
 | `TLS_CLIENT_CA_FILE` | _(unset)_ | Path to PEM CA that client certificates must be signed by. Requires `TLS_CERT_FILE`/`TLS_KEY_FILE`. When set, mTLS is enforced — clients that do not present a valid cert are rejected. |
 | `JWT_SECRET` | _(unset)_ | HS256 signing secret. When set, every gRPC call must carry `Authorization: Bearer <token>`. |
+| `CB_ERROR_THRESHOLD` | `5` | FDB errors within the rolling window before the circuit trips to open. |
+| `CB_WINDOW_SECS` | `10` | Duration of the rolling error window in seconds. |
+| `CB_OPEN_SECS` | `30` | Seconds to stay open before probing (transitioning to half-open). |
 | `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
 
 ### TLS and mTLS
@@ -1126,6 +1129,35 @@ const client = FdbGatewayClient.connect("localhost:50051", { tlsCa: fs.readFileS
 let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?.with_token("<jwt>");
 // TLS + JWT
 let client = AsyncFdbGatewayClient::connect_tls("https://localhost:50051", ca_pem).await?.with_token("<jwt>");
+```
+
+### Circuit breaker
+
+The gateway includes a sliding-window circuit breaker that protects against FDB brownouts. When the FDB error rate exceeds a threshold the circuit trips to **open** and all FDB-touching RPCs return `UNAVAILABLE` immediately, preventing clients from queuing requests that would time out.
+
+State machine:
+
+```
+Closed  ──(≥ CB_ERROR_THRESHOLD errors in CB_WINDOW_SECS)──►  Open
+Open    ──(CB_OPEN_SECS elapsed)──────────────────────────►  HalfOpen
+HalfOpen ──(FDB call succeeds)────────────────────────────►  Closed
+HalfOpen ──(FDB call fails)───────────────────────────────►  Open
+```
+
+RPCs that do **not** touch FDB (`Ping`, `Rollback`, `Set`, `Delete`, `ClearRange`, `Mutate`, `SetReadVersion`) bypass the circuit breaker and always pass through.
+
+Three Prometheus metrics track the breaker:
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `fdb_gateway_circuit_breaker_state` | Gauge | 0 = closed, 1 = half-open, 2 = open |
+| `fdb_gateway_circuit_breaker_rejections_total` | Counter | Requests rejected while open |
+| `fdb_gateway_circuit_breaker_trips_total` | Counter | Times the circuit has tripped to open |
+
+Tune the defaults via environment variables:
+
+```bash
+CB_ERROR_THRESHOLD=5 CB_WINDOW_SECS=10 CB_OPEN_SECS=30 cargo run
 ```
 
 ### Building natively (macOS)
@@ -1401,7 +1433,7 @@ Both Python and TypeScript test suites require `docker compose build` before the
 - [x] **Graceful shutdown** — drain in-flight RPCs and roll back open transactions before process exit
 - [ ] **Write-path health check** — extend `/healthz/ready` to verify the write path, not just read version
 - [ ] **Adaptive back-pressure** — monitor `cluster.qos.worst_queue_bytes_storage_server` via the status exporter and automatically apply per-client write throttling at the gateway before FDB's ratekeeper is forced to reject transactions
-- [ ] **Circuit breaker** — trip to an open state when FDB error rates exceed a threshold; return `UNAVAILABLE` immediately rather than queuing RPCs that will time out, preventing cascade overload during FDB brownouts
+- [x] **Circuit breaker** — trip to an open state when FDB error rates exceed a threshold; return `UNAVAILABLE` immediately rather than queuing RPCs that will time out, preventing cascade overload during FDB brownouts
 
 ### Security
 - [x] **mTLS** — mutual TLS so clients present certificates validated against a CA

@@ -12,6 +12,7 @@ use tonic::{Request, Response, Status};
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use crate::circuit_breaker::CircuitBreaker;
 use crate::metrics::Metrics;
 use crate::proto::{
     fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
@@ -99,16 +100,18 @@ pub struct GatewayServer {
     db: Database,
     pub transactions: Arc<TransactionMap>,
     metrics: Arc<Metrics>,
+    circuit_breaker: Arc<CircuitBreaker>,
 }
 
 impl GatewayServer {
-    pub fn new(db: Database, metrics: Arc<Metrics>) -> Self {
+    pub fn new(db: Database, metrics: Arc<Metrics>, circuit_breaker: Arc<CircuitBreaker>) -> Self {
         let transactions = Arc::new(DashMap::new());
         Self::spawn_reaper(Arc::clone(&transactions), Arc::clone(&metrics));
         Self {
             db,
             transactions,
             metrics,
+            circuit_breaker,
         }
     }
 
@@ -186,6 +189,7 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let req = request.into_inner();
             let trx = if req.tenant_name.is_empty() {
                 self.db.create_trx()
@@ -199,6 +203,7 @@ impl FdbGateway for GatewayServer {
                     .fdb_errors
                     .with_label_values(&["begin_transaction"])
                     .inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
             let id = uuid::Uuid::new_v4().to_string();
@@ -214,6 +219,7 @@ impl FdbGateway for GatewayServer {
                 ),
             );
             self.metrics.active_transactions.inc();
+            self.circuit_breaker.record_success();
             Ok(Response::new(BeginTransactionResponse {
                 transaction_id: id,
             }))
@@ -242,6 +248,7 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let (_, (_, entry)) = self
                 .transactions
                 .remove(&id)
@@ -263,6 +270,7 @@ impl FdbGateway for GatewayServer {
 
             let committed = trx.commit().await.map_err(|e| {
                 self.metrics.fdb_errors.with_label_values(&["commit"]).inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
             self.metrics.active_transactions.dec();
@@ -283,6 +291,7 @@ impl FdbGateway for GatewayServer {
                 vs.to_vec()
             };
 
+            self.circuit_breaker.record_success();
             Ok(Response::new(CommitResponse { versionstamp }))
         })
         .await;
@@ -337,6 +346,7 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
             let trx = guard
@@ -348,8 +358,10 @@ impl FdbGateway for GatewayServer {
                     .fdb_errors
                     .with_label_values(&["get_read_version"])
                     .inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
+            self.circuit_breaker.record_success();
             Ok(Response::new(GetReadVersionResponse { version }))
         })
         .await;
@@ -412,6 +424,7 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
             // Hold the lock while creating AND awaiting the read futures.
@@ -438,6 +451,7 @@ impl FdbGateway for GatewayServer {
                     .map(|(res, orig_key)| {
                         let val = res.map_err(|e| {
                             self.metrics.fdb_errors.with_label_values(&["get"]).inc();
+                            self.circuit_breaker.record_error();
                             Status::internal(e.to_string())
                         })?;
                         Ok(KeyResult {
@@ -449,6 +463,7 @@ impl FdbGateway for GatewayServer {
             };
 
             self.metrics.keys_read.inc_by(results.len() as f64);
+            self.circuit_breaker.record_success();
             Ok(Response::new(GetResponse { results }))
         })
         .await;
@@ -662,6 +677,11 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
 
+        if let Err(e) = self.circuit_breaker.check() {
+            self.metrics.record_rpc("get_range", start, false);
+            return Err(e);
+        }
+
         let entry = self
             .get_entry(&req.transaction_id)
             .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?;
@@ -694,6 +714,7 @@ impl FdbGateway for GatewayServer {
         let descending = req.descending;
         let snapshot = req.snapshot;
         let metrics = Arc::clone(&self.metrics);
+        let cb = Arc::clone(&self.circuit_breaker);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetRangePage, Status>>(4);
 
@@ -745,6 +766,7 @@ impl FdbGateway for GatewayServer {
                             Ok(v) => v,
                             Err(e) => {
                                 metrics.fdb_errors.with_label_values(&["get_range"]).inc();
+                                cb.record_error();
                                 let _ = tx.send(Err(Status::internal(e.to_string()))).await;
                                 ok = false;
                                 break;
@@ -793,6 +815,9 @@ impl FdbGateway for GatewayServer {
                     }
                 }
 
+                if ok {
+                    cb.record_success();
+                }
                 metrics.record_rpc("get_range", start, ok);
             }
             .instrument(span),
@@ -824,6 +849,11 @@ impl FdbGateway for GatewayServer {
             descending = req.descending,
         );
         span.set_parent(parent);
+
+        if let Err(e) = self.circuit_breaker.check() {
+            self.metrics.record_rpc("get_mapped_range", start, false);
+            return Err(e);
+        }
 
         let entry = self
             .get_entry(&req.transaction_id)
@@ -858,6 +888,7 @@ impl FdbGateway for GatewayServer {
         let descending = req.descending;
         let snapshot = req.snapshot;
         let metrics = Arc::clone(&self.metrics);
+        let cb = Arc::clone(&self.circuit_breaker);
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetMappedRangePage, Status>>(4);
 
@@ -907,6 +938,7 @@ impl FdbGateway for GatewayServer {
                                     .fdb_errors
                                     .with_label_values(&["get_mapped_range"])
                                     .inc();
+                                cb.record_error();
                                 let _ = tx.send(Err(Status::internal(e.to_string()))).await;
                                 ok = false;
                                 break;
@@ -967,6 +999,9 @@ impl FdbGateway for GatewayServer {
                     }
                 }
 
+                if ok {
+                    cb.record_success();
+                }
                 metrics.record_rpc("get_mapped_range", start, ok);
             }
             .instrument(span),
@@ -997,11 +1032,13 @@ impl FdbGateway for GatewayServer {
         let _enter = span.enter();
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let mut trx = Some(self.db.create_trx().map_err(|e| {
                 self.metrics
                     .fdb_errors
                     .with_label_values(&["execute_pipeline"])
                     .inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?);
 
@@ -1028,6 +1065,7 @@ impl FdbGateway for GatewayServer {
                                         .fdb_errors
                                         .with_label_values(&["execute_pipeline"])
                                         .inc();
+                                    self.circuit_breaker.record_error();
                                     Status::internal(e.to_string())
                                 })?;
                                 Ok(KeyResult {
@@ -1117,6 +1155,7 @@ impl FdbGateway for GatewayServer {
                                     .fdb_errors
                                     .with_label_values(&["execute_pipeline"])
                                     .inc();
+                                self.circuit_breaker.record_error();
                                 Status::internal(e.to_string())
                             })?;
                             if page.is_empty() {
@@ -1197,6 +1236,7 @@ impl FdbGateway for GatewayServer {
                                 .fdb_errors
                                 .with_label_values(&["execute_pipeline"])
                                 .inc();
+                            self.circuit_breaker.record_error();
                             Status::internal(e.to_string())
                         })?;
                         committed = true;
@@ -1232,6 +1272,7 @@ impl FdbGateway for GatewayServer {
                         .fdb_errors
                         .with_label_values(&["execute_pipeline"])
                         .inc();
+                    self.circuit_breaker.record_error();
                     Status::internal(e.to_string())
                 })?;
                 let commit_version = committed_txn.committed_version().unwrap_or(-1);
@@ -1249,6 +1290,7 @@ impl FdbGateway for GatewayServer {
                 });
             }
 
+            self.circuit_breaker.record_success();
             Ok(Response::new(ExecutePipelineResponse { results }))
         })
         .await;
@@ -1281,6 +1323,7 @@ impl FdbGateway for GatewayServer {
         span.set_parent(parent);
 
         let result = (async {
+            self.circuit_breaker.check()?;
             let key = req
                 .key
                 .ok_or_else(|| Status::invalid_argument("missing key"))?;
@@ -1295,6 +1338,7 @@ impl FdbGateway for GatewayServer {
             }
             .map_err(|e| {
                 self.metrics.fdb_errors.with_label_values(&["watch"]).inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
 
@@ -1304,8 +1348,10 @@ impl FdbGateway for GatewayServer {
             // Commit to activate the watch in FDB.
             trx.commit().await.map_err(|e| {
                 self.metrics.fdb_errors.with_label_values(&["watch"]).inc();
+                self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
+            self.circuit_breaker.record_success();
 
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<WatchResponse, Status>>(1);
             let metrics = Arc::clone(&self.metrics);

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod circuit_breaker;
 pub mod metrics;
 pub mod otel;
 pub mod server;

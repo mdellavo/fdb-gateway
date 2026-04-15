@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
@@ -52,7 +53,11 @@ async fn start_server() -> String {
 
     let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
     let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
-    let svc = GatewayServer::new(db, metrics);
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let svc = GatewayServer::new(db, metrics, cb);
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -91,7 +96,11 @@ async fn start_server_inspectable() -> (
 
     let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
     let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
-    let svc = GatewayServer::new(db, Arc::clone(&metrics));
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let svc = GatewayServer::new(db, Arc::clone(&metrics), cb);
     let transactions = Arc::clone(&svc.transactions);
 
     tokio::spawn(async move {

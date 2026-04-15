@@ -9,6 +9,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use fdb_gateway::auth::AuthInterceptor;
+use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::otel::{init_tracer, TracingInterceptor};
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
@@ -68,7 +69,11 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:9090".to_string())
         .parse()?;
 
-    let svc = GatewayServer::new(db, metrics);
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let svc = GatewayServer::new(db, metrics, cb);
     let auth_interceptor = AuthInterceptor::from_env();
 
     // Keep a handle to the transaction map so we can drain it after the gRPC
