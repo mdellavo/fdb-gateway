@@ -1017,6 +1017,9 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `CB_WINDOW_SECS` | `10` | Duration of the rolling error window in seconds. |
 | `CB_OPEN_SECS` | `30` | Seconds to stay open before probing (transitioning to half-open). |
 | `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry OTLP gRPC endpoint. Set to `http://jaeger:4317` when using the tracing Compose profile. |
+| `OTEL_SERVICE_NAME` | `fdb-gateway` | Service name reported in distributed traces. |
+| `OTEL_SDK_DISABLED` | `false` | Set `true` to disable distributed tracing entirely. |
 
 ### TLS and mTLS
 
@@ -1406,6 +1409,87 @@ npm test
 ```
 
 Both Python and TypeScript test suites require `docker compose build` before the first run.
+
+## Operations
+
+### Health checks
+
+The gateway exposes two HTTP health endpoints on `METRICS_ADDR` (default `0.0.0.0:9090`), the same address that serves Prometheus metrics:
+
+| Path | Purpose |
+|---|---|
+| `/healthz/live` | Liveness — returns `200 OK` immediately while the process is running. |
+| `/healthz/ready` | Readiness — attempts `GetReadVersion` against FDB; returns `200 OK` when reachable, `503` otherwise. |
+
+```bash
+curl -sf http://localhost:9090/healthz/live && echo ok
+curl -sf http://localhost:9090/healthz/ready && echo ok
+```
+
+Kubernetes probe configuration:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /healthz/live
+    port: 9090
+readinessProbe:
+  httpGet:
+    path: /healthz/ready
+    port: 9090
+  failureThreshold: 3
+  periodSeconds: 10
+```
+
+### Graceful shutdown
+
+The gateway handles `SIGTERM` and `SIGINT` with a two-phase shutdown:
+
+1. **Stop accepting new RPCs** — the gRPC server stops accepting new connections immediately.
+2. **Drain in-flight RPCs** — waits for all executing handlers to complete.
+3. **Roll back open transactions** — any server-side FDB transaction still open is dropped (FDB C client aborts it automatically).
+4. **Flush OTel spans** — the OTLP batch exporter flushes buffered spans before exit.
+
+The metrics/health HTTP server shuts down after the gRPC drain completes. A `docker stop` or Kubernetes rolling restart will not silently discard committed work.
+
+### Distributed tracing (OpenTelemetry)
+
+The gateway propagates W3C `traceparent` headers through gRPC metadata and exports spans via OTLP gRPC. Tracing is optional — if the OTLP endpoint is unreachable at startup, the gateway logs a warning and continues without distributed tracing.
+
+**Start with Jaeger (local dev):**
+
+```bash
+docker compose --profile tracing up
+# Jaeger UI: http://localhost:16686
+```
+
+Set the following environment variables (or uncomment them in `docker-compose.yml`):
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+OTEL_SERVICE_NAME=fdb-gateway
+```
+
+### Prometheus metrics
+
+All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://localhost:9090/metrics`).
+
+| Metric | Type | Labels | Description |
+|---|---|---|---|
+| `fdb_gateway_rpc_duration_seconds` | Histogram | `method`, `status` | gRPC handler latency. Buckets: 0.1ms–1s. |
+| `fdb_gateway_active_transactions` | Gauge | — | Server-side transactions currently open. |
+| `fdb_gateway_fdb_errors_total` | Counter | `method` | FoundationDB errors by RPC method. |
+| `fdb_gateway_keys_read_total` | Counter | — | Keys fetched via `Get`. |
+| `fdb_gateway_keys_written_total` | Counter | — | Key-value pairs written via `Set`. |
+| `fdb_gateway_keys_deleted_total` | Counter | — | Keys deleted via `Delete`. |
+| `fdb_gateway_range_pages_total` | Counter | — | Stream pages sent by `GetRange`. |
+| `fdb_gateway_range_results_total` | Counter | — | Key-value pairs yielded by `GetRange`. |
+| `fdb_gateway_key_writes_total` | Counter | `bucket` | Writes by 2-byte key-prefix bucket (hex). Used for heatmap dashboards. |
+| `fdb_gateway_transactions_reaped_total` | Counter | — | Transactions expired by the TTL reaper (idle > 5.5 s). |
+| `fdb_gateway_watches_fired_total` | Counter | — | Key-change events delivered to `Watch` stream clients. |
+| `fdb_gateway_circuit_breaker_state` | Gauge | — | Circuit breaker state: 0 = closed, 1 = half-open, 2 = open. |
+| `fdb_gateway_circuit_breaker_rejections_total` | Counter | — | Requests rejected while the circuit is open. |
+| `fdb_gateway_circuit_breaker_trips_total` | Counter | — | Times the circuit has tripped to open. |
 
 ## Roadmap
 

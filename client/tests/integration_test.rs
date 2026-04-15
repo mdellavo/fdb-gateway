@@ -10,6 +10,7 @@
 //!     cargo test -p fdb-gateway-client --test integration_test
 use std::sync::Arc;
 
+use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
@@ -48,7 +49,11 @@ async fn start_server() -> String {
         .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
     let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
     let metrics = Arc::new(Metrics::new(&Registry::new()).unwrap());
-    let svc = GatewayServer::new(db, metrics);
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let svc = GatewayServer::new(db, metrics, cb);
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -62,8 +67,13 @@ async fn start_server() -> String {
 }
 
 /// Generate a unique key prefix for test isolation.
+///
+/// Prefixed with `\x01` to guarantee keys never start with `\xFF`, which FDB
+/// reserves for its system keyspace and rejects with `key_outside_legal_range`.
 fn prefix() -> Vec<u8> {
-    Uuid::new_v4().as_bytes().to_vec()
+    let mut p = vec![0x01u8];
+    p.extend_from_slice(Uuid::new_v4().as_bytes());
+    p
 }
 
 fn prefixed(p: &[u8], suffix: u8) -> Key {
