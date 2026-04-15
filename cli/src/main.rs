@@ -80,13 +80,16 @@ pub struct GlobalOpts {
 enum Command {
     /// Measure round-trip latency to the gateway
     Ping(PingArgs),
+    /// Check gateway connectivity and FDB reachability (exits 1 if unhealthy)
+    Status(StatusArgs),
     /// Fetch one or more keys
     Get(GetArgs),
     /// Write one or more key=value pairs
     Set(SetArgs),
     /// Delete one or more keys
     Delete(DeleteArgs),
-    /// Scan a key range [low, high)
+    /// Scan a key range [low, high)  (alias: scan)
+    #[command(alias = "scan")]
     GetRange(GetRangeArgs),
     /// Execute multiple commands in one transaction (one round-trip)
     Pipeline(PipelineArgs),
@@ -155,6 +158,11 @@ struct GetRangeArgs {
 }
 
 #[derive(clap::Args)]
+struct StatusArgs {
+    // (no arguments — just check connectivity and exit 0/1)
+}
+
+#[derive(clap::Args)]
 struct PipelineArgs {
     /// Ordered pipeline operations.
     ///
@@ -196,15 +204,96 @@ async fn main() {
 
 async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
+
+    // status probes connectivity itself and must handle connection errors as
+    // structured output rather than letting them bubble up as raw errors.
+    if let Command::Status(args) = cli.command {
+        return cmd_status(&cli.global, args).await;
+    }
+
     let client = connect::connect(&cli.global).await?;
 
     match cli.command {
+        Command::Status(_) => unreachable!(),
         Command::Ping(args) => cmd_ping(&client, &cli.global, args).await,
         Command::Get(args) => cmd_get(&client, &cli.global, args).await,
         Command::Set(args) => cmd_set(&client, &cli.global, args).await,
         Command::Delete(args) => cmd_delete(&client, &cli.global, args).await,
         Command::GetRange(args) => cmd_get_range(&client, &cli.global, args).await,
         Command::Pipeline(args) => cmd_pipeline(&client, &cli.global, args).await,
+    }
+}
+
+// ── status ────────────────────────────────────────────────────────────────────
+
+async fn cmd_status(global: &GlobalOpts, _args: StatusArgs) -> anyhow::Result<()> {
+    // Step 1: connect
+    let connect_result = connect::connect(global).await;
+
+    let client = match connect_result {
+        Ok(c) => c,
+        Err(e) => {
+            match global.output {
+                OutputFormat::Text => {
+                    eprintln!("gateway  UNREACHABLE  {e:#}");
+                }
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "gateway": "unreachable",
+                            "fdb": "unknown",
+                            "error": format!("{e:#}"),
+                            "ok": false,
+                        })
+                    );
+                }
+            }
+            std::process::exit(1);
+        }
+    };
+
+    // Step 2: ping (exercises both the gateway and FDB round-trip)
+    match client.ping().await {
+        Ok(rtt) => {
+            let ms = rtt.as_secs_f64() * 1000.0;
+            match global.output {
+                OutputFormat::Text => {
+                    println!("gateway  ok  fdb  ok  rtt={ms:.2}ms");
+                }
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "gateway": "ok",
+                            "fdb": "ok",
+                            "rtt_ms": ms,
+                            "ok": true,
+                        })
+                    );
+                }
+            }
+            Ok(())
+        }
+        Err(e) => {
+            match global.output {
+                OutputFormat::Text => {
+                    eprintln!("gateway  ok  fdb  ERROR  {e:#}");
+                }
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "gateway": "ok",
+                            "fdb": "error",
+                            "error": format!("{e:#}"),
+                            "ok": false,
+                        })
+                    );
+                }
+            }
+            std::process::exit(1);
+        }
     }
 }
 
