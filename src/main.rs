@@ -23,16 +23,16 @@ use tonic_web::GrpcWebLayer;
 async fn main() -> anyhow::Result<()> {
     // Initialise the OTel tracer provider before the tracing subscriber so the
     // OTel layer is wired up from the very first log line. When OTEL_SDK_DISABLED
-    // or the OTLP endpoint is unreachable the gateway still starts — we just log
-    // a warning and continue without distributed tracing.
+    // or OTEL_EXPORTER_OTLP_ENDPOINT is not set the gateway still starts — we
+    // log a message and continue without distributed tracing.
     let tracer_provider = match init_tracer() {
         Ok(p) => {
             tracing::debug!("OpenTelemetry OTLP exporter initialised");
             Some(p)
         }
         Err(e) => {
-            // Emit after subscriber init below.
-            eprintln!("warn: OpenTelemetry disabled: {e}");
+            // eprintln because the tracing subscriber isn't wired up yet.
+            eprintln!("info: OpenTelemetry disabled: {e}");
             None
         }
     };

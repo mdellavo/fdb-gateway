@@ -71,16 +71,29 @@ impl Interceptor for TracingInterceptor {
 
 /// Initialise the global OTel tracer provider and W3C text-map propagator.
 ///
-/// Reads standard OTel environment variables automatically:
-/// - `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4317`)
-/// - `OTEL_SERVICE_NAME` (default `fdb-gateway`)
-/// - `OTEL_SDK_DISABLED=true` — skips setup entirely, leaving a no-op tracer
+/// Returns `Err` (and leaves a no-op tracer in place) when:
+/// - `OTEL_SDK_DISABLED=true` is set, or
+/// - `OTEL_EXPORTER_OTLP_ENDPOINT` is not explicitly set.
+///   Requiring an explicit endpoint avoids the `BatchSpanProcessor.Flush.ExportError`
+///   noise that the SDK's localhost:4317 default produces when Jaeger isn't running.
 ///
 /// Returns the [`opentelemetry_sdk::trace::TracerProvider`] so the caller can
 /// shut it down cleanly (flushes the batch) before process exit.
 pub fn init_tracer() -> anyhow::Result<opentelemetry_sdk::trace::TracerProvider> {
     use opentelemetry::KeyValue;
     use opentelemetry_sdk::Resource;
+
+    if std::env::var("OTEL_SDK_DISABLED")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        anyhow::bail!("disabled via OTEL_SDK_DISABLED=true");
+    }
+
+    // Require an explicit endpoint.  The SDK default (localhost:4317) causes
+    // BatchSpanProcessor to log ERROR on every flush when nothing is listening.
+    std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .map_err(|_| anyhow::anyhow!("OTEL_EXPORTER_OTLP_ENDPOINT not set — tracing disabled"))?;
 
     let service_name =
         std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "fdb-gateway".to_string());
