@@ -127,6 +127,39 @@ fn check_txn_ownership(claims: Option<&Claims>, state: &TxnState) -> Result<(), 
     }
 }
 
+fn grpc_status_code<T>(result: &Result<T, Status>) -> &'static str {
+    match result {
+        Ok(_) => "ok",
+        Err(s) => s.code().description(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn access_log(
+    method: &str,
+    transaction_id: &str,
+    keys_count: usize,
+    tenant: &str,
+    sub: &str,
+    peer: Option<std::net::SocketAddr>,
+    start: Instant,
+    ok: bool,
+    status_code: &str,
+) {
+    tracing::info!(
+        target: "fdb_gateway::access",
+        method,
+        transaction_id,
+        keys_count,
+        tenant,
+        sub,
+        peer = %peer.map_or_else(|| "-".to_string(), |p| p.to_string()),
+        latency_ms = start.elapsed().as_secs_f64() * 1000.0,
+        ok,
+        status_code,
+    );
+}
+
 /// Map a proto `MutationType` discriminant to the corresponding FDB mutation type.
 fn proto_to_fdb_mutation(t: i32) -> Result<FdbMutationType, Status> {
     use ProtoMutationType as P;
@@ -213,6 +246,7 @@ impl FdbGateway for GatewayServer {
 
     async fn ping(&self, request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {
         let start = Instant::now();
+        let peer = request.remote_addr();
         let span = tracing::info_span!(
             "fdb.ping",
             "rpc.system" = "grpc",
@@ -224,6 +258,7 @@ impl FdbGateway for GatewayServer {
 
         let sent_at = request.into_inner().sent_at;
         self.metrics.record_rpc("ping", start, true);
+        access_log("ping", "", 0, "", "-", peer, start, true, "ok");
         Ok(Response::new(PingResponse { sent_at }))
     }
 
@@ -245,12 +280,16 @@ impl FdbGateway for GatewayServer {
         span.set_parent(parent_cx(&request));
         let _enter = span.enter();
 
-        // Grab claims before consuming the request.
+        // Grab claims and peer before consuming the request.
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
+        let peer = request.remote_addr();
+        let mut tenant = String::new();
 
         let result = (async {
             self.circuit_breaker.check()?;
             let req = request.into_inner();
+            tenant = req.tenant_name.clone();
             check_tenant_access(claims.as_deref(), &req.tenant_name)?;
             let trx = if req.tenant_name.is_empty() {
                 self.db.create_trx()
@@ -288,8 +327,29 @@ impl FdbGateway for GatewayServer {
             }))
         })
         .await;
-        self.metrics
-            .record_rpc("begin_transaction", start, result.is_ok());
+        let txn_id = result
+            .as_ref()
+            .ok()
+            .map(|r| r.get_ref().transaction_id.clone())
+            .unwrap_or_default();
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("begin_transaction", start, ok);
+        access_log(
+            "begin_transaction",
+            &txn_id,
+            0,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -299,6 +359,8 @@ impl FdbGateway for GatewayServer {
     ) -> Result<Response<CommitResponse>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
+        let peer = request.remote_addr();
         let id = request.into_inner().transaction_id;
         let span = tracing::info_span!(
             "fdb.commit",
@@ -310,6 +372,7 @@ impl FdbGateway for GatewayServer {
         );
         // No parent_cx available after into_inner(); the span still records the txn.
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             self.circuit_breaker.check()?;
@@ -318,6 +381,7 @@ impl FdbGateway for GatewayServer {
                 let entry = self.get_entry(&id)?;
                 let state = entry.lock().await;
                 check_txn_ownership(claims.as_deref(), &state)?;
+                tenant = state.tenant_name.clone();
             }
             let (_, (_, entry)) = self
                 .transactions
@@ -365,13 +429,22 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(CommitResponse { versionstamp }))
         })
         .await;
-        self.metrics.record_rpc("commit", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("commit", start, ok);
+        access_log("commit", &id, 0, &tenant, sub, peer, start, ok, code);
         result
     }
 
     async fn rollback(&self, request: Request<RollbackRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
+        let peer = request.remote_addr();
         let id = request.into_inner().transaction_id;
         let span = tracing::info_span!(
             "fdb.rollback",
@@ -382,12 +455,14 @@ impl FdbGateway for GatewayServer {
             transaction_id = %id,
         );
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = async {
             // Verify ownership before removing; drop lock before touching the map.
             let entry = self.get_entry(&id)?;
             let state = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &state)?;
+            tenant = state.tenant_name.clone();
             drop(state);
             drop(entry);
             self.transactions
@@ -400,7 +475,14 @@ impl FdbGateway for GatewayServer {
                 })
         }
         .await;
-        self.metrics.record_rpc("rollback", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("rollback", start, ok);
+        access_log("rollback", &id, 0, &tenant, sub, peer, start, ok, code);
         result
     }
 
@@ -412,7 +494,9 @@ impl FdbGateway for GatewayServer {
     ) -> Result<Response<GetReadVersionResponse>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.get_read_version",
@@ -424,12 +508,14 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -446,8 +532,24 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(GetReadVersionResponse { version }))
         })
         .await;
-        self.metrics
-            .record_rpc("get_read_version", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("get_read_version", start, ok);
+        access_log(
+            "get_read_version",
+            &req.transaction_id,
+            0,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -457,7 +559,9 @@ impl FdbGateway for GatewayServer {
     ) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.set_read_version",
@@ -469,11 +573,13 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -482,8 +588,24 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(()))
         })
         .await;
-        self.metrics
-            .record_rpc("set_read_version", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("set_read_version", start, ok);
+        access_log(
+            "set_read_version",
+            &req.transaction_id,
+            0,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -492,7 +614,9 @@ impl FdbGateway for GatewayServer {
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.get",
@@ -506,6 +630,7 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             self.circuit_breaker.check()?;
@@ -519,6 +644,7 @@ impl FdbGateway for GatewayServer {
             let results = {
                 let guard = entry.lock().await;
                 check_txn_ownership(claims.as_deref(), &guard)?;
+                tenant = guard.tenant_name.clone();
                 let trx = guard
                     .trx
                     .as_ref()
@@ -552,14 +678,34 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(GetResponse { results }))
         })
         .await;
-        self.metrics.record_rpc("get", start, result.is_ok());
+        let keys_count = req.keys.len();
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("get", start, ok);
+        access_log(
+            "get",
+            &req.transaction_id,
+            keys_count,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
     async fn set(&self, request: Request<SetRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.set",
@@ -573,12 +719,14 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -598,14 +746,34 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(()))
         })
         .await;
-        self.metrics.record_rpc("set", start, result.is_ok());
+        let keys_count = req.entries.len();
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("set", start, ok);
+        access_log(
+            "set",
+            &req.transaction_id,
+            keys_count,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
     async fn delete(&self, request: Request<DeleteRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.delete",
@@ -619,12 +787,14 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -637,7 +807,25 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(()))
         })
         .await;
-        self.metrics.record_rpc("delete", start, result.is_ok());
+        let keys_count = req.keys.len();
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("delete", start, ok);
+        access_log(
+            "delete",
+            &req.transaction_id,
+            keys_count,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -647,7 +835,9 @@ impl FdbGateway for GatewayServer {
     ) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let span = tracing::info_span!(
             "fdb.clear_range",
@@ -660,12 +850,14 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -688,8 +880,24 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(()))
         })
         .await;
-        self.metrics
-            .record_rpc("clear_range", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("clear_range", start, ok);
+        access_log(
+            "clear_range",
+            &req.transaction_id,
+            0,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -698,7 +906,9 @@ impl FdbGateway for GatewayServer {
     async fn mutate(&self, request: Request<MutateRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let fdb_op = proto_to_fdb_mutation(req.mutation_type)?;
         let span = tracing::info_span!(
@@ -712,12 +922,14 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let mut tenant = String::new();
 
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let mut guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
+            tenant = guard.tenant_name.clone();
             let trx = guard
                 .trx
                 .as_ref()
@@ -742,7 +954,24 @@ impl FdbGateway for GatewayServer {
             Ok(Response::new(()))
         })
         .await;
-        self.metrics.record_rpc("mutate", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("mutate", start, ok);
+        access_log(
+            "mutate",
+            &req.transaction_id,
+            0,
+            &tenant,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -757,6 +986,7 @@ impl FdbGateway for GatewayServer {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
 
         let span = tracing::info_span!(
@@ -773,6 +1003,17 @@ impl FdbGateway for GatewayServer {
 
         if let Err(e) = self.circuit_breaker.check() {
             self.metrics.record_rpc("get_range", start, false);
+            access_log(
+                "get_range",
+                &req.transaction_id,
+                0,
+                "",
+                "-",
+                peer,
+                start,
+                false,
+                e.code().description(),
+            );
             return Err(e);
         }
 
@@ -780,13 +1021,30 @@ impl FdbGateway for GatewayServer {
             .get_entry(&req.transaction_id)
             .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?;
 
-        // Verify ownership before the stream task is spawned.
+        // Verify ownership before the stream task is spawned; also capture tenant.
+        let tenant;
         {
             let state = entry.lock().await;
             if let Err(e) = check_txn_ownership(claims.as_deref(), &state) {
                 self.metrics.record_rpc("get_range", start, false);
+                let sub = claims
+                    .as_deref()
+                    .and_then(|c| c.sub.as_deref())
+                    .unwrap_or("-");
+                access_log(
+                    "get_range",
+                    &req.transaction_id,
+                    0,
+                    &state.tenant_name,
+                    sub,
+                    peer,
+                    start,
+                    false,
+                    e.code().description(),
+                );
                 return Err(e);
             }
+            tenant = state.tenant_name.clone();
         }
 
         let low = req
@@ -818,6 +1076,12 @@ impl FdbGateway for GatewayServer {
         let snapshot = req.snapshot;
         let metrics = Arc::clone(&self.metrics);
         let cb = Arc::clone(&self.circuit_breaker);
+        let sub = claims
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-")
+            .to_string();
+        let txn_id = req.transaction_id.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetRangePage, Status>>(4);
 
@@ -922,6 +1186,17 @@ impl FdbGateway for GatewayServer {
                     cb.record_success();
                 }
                 metrics.record_rpc("get_range", start, ok);
+                access_log(
+                    "get_range",
+                    &txn_id,
+                    0,
+                    &tenant,
+                    &sub,
+                    peer,
+                    start,
+                    ok,
+                    if ok { "ok" } else { "internal" },
+                );
             }
             .instrument(span),
         );
@@ -940,6 +1215,7 @@ impl FdbGateway for GatewayServer {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
 
         let span = tracing::info_span!(
@@ -956,6 +1232,17 @@ impl FdbGateway for GatewayServer {
 
         if let Err(e) = self.circuit_breaker.check() {
             self.metrics.record_rpc("get_mapped_range", start, false);
+            access_log(
+                "get_mapped_range",
+                &req.transaction_id,
+                0,
+                "",
+                "-",
+                peer,
+                start,
+                false,
+                e.code().description(),
+            );
             return Err(e);
         }
 
@@ -963,13 +1250,30 @@ impl FdbGateway for GatewayServer {
             .get_entry(&req.transaction_id)
             .inspect_err(|_| self.metrics.record_rpc("get_mapped_range", start, false))?;
 
-        // Verify ownership before the stream task is spawned.
+        // Verify ownership before the stream task is spawned; also capture tenant.
+        let tenant;
         {
             let state = entry.lock().await;
             if let Err(e) = check_txn_ownership(claims.as_deref(), &state) {
                 self.metrics.record_rpc("get_mapped_range", start, false);
+                let sub = claims
+                    .as_deref()
+                    .and_then(|c| c.sub.as_deref())
+                    .unwrap_or("-");
+                access_log(
+                    "get_mapped_range",
+                    &req.transaction_id,
+                    0,
+                    &state.tenant_name,
+                    sub,
+                    peer,
+                    start,
+                    false,
+                    e.code().description(),
+                );
                 return Err(e);
             }
+            tenant = state.tenant_name.clone();
         }
 
         let low = req
@@ -1002,6 +1306,12 @@ impl FdbGateway for GatewayServer {
         let snapshot = req.snapshot;
         let metrics = Arc::clone(&self.metrics);
         let cb = Arc::clone(&self.circuit_breaker);
+        let sub = claims
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-")
+            .to_string();
+        let txn_id = req.transaction_id.clone();
 
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<GetMappedRangePage, Status>>(4);
 
@@ -1116,6 +1426,17 @@ impl FdbGateway for GatewayServer {
                     cb.record_success();
                 }
                 metrics.record_rpc("get_mapped_range", start, ok);
+                access_log(
+                    "get_mapped_range",
+                    &txn_id,
+                    0,
+                    &tenant,
+                    &sub,
+                    peer,
+                    start,
+                    ok,
+                    if ok { "ok" } else { "internal" },
+                );
             }
             .instrument(span),
         );
@@ -1131,7 +1452,9 @@ impl FdbGateway for GatewayServer {
     ) -> Result<Response<ExecutePipelineResponse>, Status> {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
+        let claims_log = claims.clone();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
         let cmds = req.commands;
         let tenant_name = req.tenant_name;
@@ -1146,6 +1469,7 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
         let _enter = span.enter();
+        let cmds_len = cmds.len();
 
         let result = (async {
             self.circuit_breaker.check()?;
@@ -1421,8 +1745,24 @@ impl FdbGateway for GatewayServer {
         })
         .await;
 
-        self.metrics
-            .record_rpc("execute_pipeline", start, result.is_ok());
+        let sub = claims_log
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-");
+        let ok = result.is_ok();
+        let code = grpc_status_code(&result);
+        self.metrics.record_rpc("execute_pipeline", start, ok);
+        access_log(
+            "execute_pipeline",
+            "",
+            cmds_len,
+            &tenant_name,
+            sub,
+            peer,
+            start,
+            ok,
+            code,
+        );
         result
     }
 
@@ -1437,7 +1777,17 @@ impl FdbGateway for GatewayServer {
         let start = Instant::now();
         let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
+        let peer = request.remote_addr();
         let req = request.into_inner();
+        let tenant = req.tenant_name.clone();
+        let sub = claims
+            .as_deref()
+            .and_then(|c| c.sub.as_deref())
+            .unwrap_or("-")
+            .to_string();
+        // Clones for the setup-failure log path (originals are moved into the spawn).
+        let tenant_log = tenant.clone();
+        let sub_log = sub.clone();
 
         let span = tracing::info_span!(
             "fdb.watch",
@@ -1496,6 +1846,7 @@ impl FdbGateway for GatewayServer {
                         }
                     }
                     metrics.record_rpc("watch", start, true);
+                    access_log("watch", "", 0, &tenant, &sub, peer, start, true, "ok");
                 }
                 .instrument(span),
             );
@@ -1508,6 +1859,18 @@ impl FdbGateway for GatewayServer {
 
         if result.is_err() {
             self.metrics.record_rpc("watch", start, false);
+            let code = grpc_status_code(&result);
+            access_log(
+                "watch",
+                "",
+                0,
+                &tenant_log,
+                &sub_log,
+                peer,
+                start,
+                false,
+                code,
+            );
         }
         result
     }

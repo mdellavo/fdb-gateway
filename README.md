@@ -1018,10 +1018,41 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `CB_ERROR_THRESHOLD` | `5` | FDB errors within the rolling window before the circuit trips to open. |
 | `CB_WINDOW_SECS` | `10` | Duration of the rolling error window in seconds. |
 | `CB_OPEN_SECS` | `30` | Seconds to stay open before probing (transitioning to half-open). |
-| `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
+| `RUST_LOG` | `info` | Log level (`trace`, `debug`, `info`, `warn`, `error`). Access log events use target `fdb_gateway::access` and can be filtered independently — e.g. `RUST_LOG=warn,fdb_gateway::access=info` to suppress all other output. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry OTLP gRPC endpoint. Set to `http://jaeger:4317` when using the tracing Compose profile. |
 | `OTEL_SERVICE_NAME` | `fdb-gateway` | Service name reported in distributed traces. |
 | `OTEL_SDK_DISABLED` | `false` | Set `true` to disable distributed tracing entirely. |
+
+### Access logs
+
+Every RPC emits a structured `tracing::info!` event on completion with target `fdb_gateway::access`. The event includes:
+
+| Field | Description |
+|---|---|
+| `method` | RPC name (`get`, `set`, `commit`, `get_range`, …) |
+| `transaction_id` | UUID of the FDB transaction (`""` for stateless RPCs) |
+| `keys_count` | Number of keys in the request (0 for range/pipeline/lifecycle RPCs) |
+| `tenant` | FDB tenant name (`""` for the root keyspace) |
+| `sub` | JWT `sub` claim of the caller (`"-"` when auth is disabled or the token has no `sub`) |
+| `peer` | Client IP and port (`"-"` when ConnectInfo is not available) |
+| `latency_ms` | End-to-end handler latency in milliseconds |
+| `ok` | `true` on success, `false` on any gRPC error |
+| `status_code` | `"ok"` on success, gRPC status description on error (e.g. `"not found"`) |
+
+Example log line (default text format):
+```
+2025-01-01T00:00:00Z  INFO fdb_gateway::access: method="get" transaction_id="abc-123" keys_count=2 tenant="myapp" sub="alice" peer="-" latency_ms=0.82 ok=true status_code="ok"
+```
+
+To see only access logs (suppress all other output):
+```bash
+RUST_LOG=warn,fdb_gateway::access=info cargo run
+```
+
+To include access logs alongside normal gateway output:
+```bash
+RUST_LOG=info cargo run  # access logs included at INFO level
+```
 
 ### TLS and mTLS
 
@@ -1656,7 +1687,7 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 ### Observability
 - [x] **Distributed tracing** — propagate W3C `traceparent` through gRPC metadata; emit OpenTelemetry spans
 - [x] **Per-transaction metrics** — read/write counts, conflict retries, and commit latency returned by `commit()`
-- [ ] **Structured access logs** — log each RPC with transaction ID, key count, latency, and outcome
+- [x] **Structured access logs** — log each RPC with transaction ID, key count, latency, and outcome
 - [ ] **Per-key-range access counters** — track read and write frequency per configurable key prefix bucket; expose as Prometheus metrics for identifying access hotspots before they saturate a shard
 - [ ] **Hot shard detection** — detect storage shards with disproportionate read or write traffic by correlating gateway access counters with `fdb-status-exporter` per-process `query_queue_max` and `run_loop_busy` metrics; emit a warning log and a `fdb_gateway_hot_shard_detected` Prometheus gauge when a shard exceeds configurable thresholds
 - [ ] **Hot shard remediation hints** — when a hot shard is detected, emit structured log events with the offending key prefix and a suggested mitigation strategy (key scatter via hash prefix, workload-based split hint for FDB operators, or read fan-out via replica reads)
