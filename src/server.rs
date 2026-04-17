@@ -12,6 +12,7 @@ use tonic::{Request, Response, Status};
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use crate::auth::Claims;
 use crate::circuit_breaker::CircuitBreaker;
 use crate::metrics::Metrics;
 use crate::proto::{
@@ -32,6 +33,9 @@ pub struct TxnState {
     /// mutation has been applied to this transaction. Used at commit time to decide
     /// whether to call `get_versionstamp()` (which hangs if no such mutations exist).
     has_vs_mutations: bool,
+    /// The tenant this transaction was opened against (empty = root keyspace).
+    /// Stored for audit logging and future per-transaction RBAC checks.
+    pub tenant_name: String,
 }
 
 type TxnEntry = Arc<Mutex<TxnState>>;
@@ -68,6 +72,35 @@ fn parent_cx<T>(req: &Request<T>) -> opentelemetry::Context {
         .get::<opentelemetry::Context>()
         .cloned()
         .unwrap_or_default()
+}
+
+/// Enforce the `tenants` RBAC claim from a validated JWT.
+///
+/// `claims` is `None` when JWT auth is disabled (no `JWT_SECRET`), in which
+/// case every request is allowed through.  When present:
+///
+/// - `claims.tenants == None`  → no restriction (backward compat)
+/// - `claims.tenants == Some(list)` → `tenant_name` must appear in the list
+///   (`""` represents the root keyspace)
+fn check_tenant_access(claims: Option<&Claims>, tenant_name: &str) -> Result<(), Status> {
+    let Some(claims) = claims else {
+        return Ok(()); // auth disabled
+    };
+    let Some(allowed) = &claims.tenants else {
+        return Ok(()); // claim absent — unrestricted
+    };
+    if allowed.iter().any(|t| t == tenant_name) {
+        Ok(())
+    } else {
+        Err(Status::permission_denied(format!(
+            "token does not grant access to tenant {:?}",
+            if tenant_name.is_empty() {
+                "(root)"
+            } else {
+                tenant_name
+            }
+        )))
+    }
 }
 
 /// Map a proto `MutationType` discriminant to the corresponding FDB mutation type.
@@ -188,9 +221,13 @@ impl FdbGateway for GatewayServer {
         span.set_parent(parent_cx(&request));
         let _enter = span.enter();
 
+        // Grab claims before consuming the request.
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
+
         let result = (async {
             self.circuit_breaker.check()?;
             let req = request.into_inner();
+            check_tenant_access(claims.as_deref(), &req.tenant_name)?;
             let trx = if req.tenant_name.is_empty() {
                 self.db.create_trx()
             } else {
@@ -215,6 +252,7 @@ impl FdbGateway for GatewayServer {
                     Arc::new(Mutex::new(TxnState {
                         trx: Some(trx),
                         has_vs_mutations: false,
+                        tenant_name: req.tenant_name.clone(),
                     })),
                 ),
             );
@@ -1309,6 +1347,7 @@ impl FdbGateway for GatewayServer {
         request: Request<WatchRequest>,
     ) -> Result<Response<Self::WatchStream>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
 
@@ -1324,6 +1363,7 @@ impl FdbGateway for GatewayServer {
 
         let result = (async {
             self.circuit_breaker.check()?;
+            check_tenant_access(claims.as_deref(), &req.tenant_name)?;
             let key = req
                 .key
                 .ok_or_else(|| Status::invalid_argument("missing key"))?;

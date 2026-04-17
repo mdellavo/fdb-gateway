@@ -1134,6 +1134,39 @@ let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?.wit
 let client = AsyncFdbGatewayClient::connect_tls("https://localhost:50051", ca_pem).await?.with_token("<jwt>");
 ```
 
+### Tenant RBAC
+
+When JWT auth is enabled, you can restrict a token to a subset of tenants by including a `tenants` claim in the payload.
+
+| `tenants` claim | Root keyspace | Named tenant `"alice"` |
+|---|---|---|
+| Absent (omitted) | ✅ | ✅ — backward compat; no restriction |
+| `["alice"]` | ❌ | ✅ |
+| `["", "alice"]` | ✅ — `""` = root | ✅ |
+| `[]` | ❌ | ❌ — no access at all |
+
+The check runs at `BeginTransaction` and `Watch` (the only RPCs that specify a `tenant_name`). Subsequent calls (`Get`, `Set`, `Commit`, …) operate on an already-opened transaction that is already scoped by FDB. Violations return gRPC status `PERMISSION_DENIED`.
+
+**Example token payloads:**
+
+```json
+// Unrestricted admin token (no tenants claim)
+{ "sub": "admin", "exp": 9999999999 }
+
+// Token scoped to a single tenant
+{ "sub": "alice-service", "exp": 9999999999, "tenants": ["alice"] }
+
+// Token allowed to use root keyspace + one named tenant
+{ "sub": "legacy", "exp": 9999999999, "tenants": ["", "alice"] }
+```
+
+Generate a scoped dev token:
+
+```bash
+JWT_SECRET=mysecret python scripts/gen-dev-token.py --sub alice-service \
+  --extra '{"tenants": ["alice"]}'
+```
+
 ### Circuit breaker
 
 The gateway includes a sliding-window circuit breaker that protects against FDB brownouts. When the FDB error rate exceeds a threshold the circuit trips to **open** and all FDB-touching RPCs return `UNAVAILABLE` immediately, preventing clients from queuing requests that would time out.
@@ -1629,7 +1662,7 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 
 ### Security
 - [x] **mTLS** — mutual TLS so clients present certificates validated against a CA
-- [ ] **RBAC** — map JWT claims to allowed key prefixes; enforce at the gateway before touching FDB
+- [x] **RBAC** — `tenants` JWT claim maps tokens to allowed FDB tenants; enforced at `BeginTransaction` and `Watch` before touching FDB
 - [ ] **Value encryption** — transparent AES-256-GCM encryption of values at the gateway layer
 - [ ] **Audit log** — append-only log of every write and delete with timestamp, JWT subject, key, and operation; supports compliance requirements without FDB-level auditing
 

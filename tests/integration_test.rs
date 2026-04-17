@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
@@ -815,4 +816,216 @@ async fn test_reaper_evicts_multiple_expired_transactions() {
     }
     assert_eq!(metrics.active_transactions.get(), 0.0);
     assert_eq!(metrics.transactions_reaped.get(), 3.0);
+}
+
+// ── RBAC tests ────────────────────────────────────────────────────────────────
+
+/// Spawn a GatewayServer with JWT auth enabled using the given secret.
+async fn start_server_with_auth(secret: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to random port");
+    let addr = listener.local_addr().expect("get local addr").to_string();
+
+    init_fdb();
+
+    let cluster_file = std::env::var("FDB_CLUSTER_FILE")
+        .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
+
+    let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
+    let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let svc = GatewayServer::new(db, metrics, cb);
+    let auth = AuthInterceptor::from_secret(secret);
+
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .layer(tonic::service::interceptor(auth))
+            .add_service(
+                FdbGatewayServer::new(svc)
+                    .accept_compressed(CompressionEncoding::Gzip)
+                    .accept_compressed(CompressionEncoding::Zstd)
+                    .send_compressed(CompressionEncoding::Gzip)
+                    .send_compressed(CompressionEncoding::Zstd),
+            )
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server error");
+    });
+
+    addr
+}
+
+/// Mint an HS256 JWT with a far-future expiry.
+///
+/// `tenants` maps to the `tenants` claim.  Pass `None` to omit the claim
+/// entirely (no restriction).
+fn make_jwt(secret: &str, tenants: Option<Vec<&str>>) -> String {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use serde_json::json;
+
+    let claims = if let Some(ts) = tenants {
+        json!({ "sub": "test", "exp": 9_999_999_999u64, "tenants": ts })
+    } else {
+        json!({ "sub": "test", "exp": 9_999_999_999u64 })
+    };
+
+    encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("encode JWT")
+}
+
+/// Tonic interceptor that injects a static Bearer token.
+struct BearerInterceptor(Option<String>);
+
+impl tonic::service::Interceptor for BearerInterceptor {
+    fn call(&mut self, mut req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+        if let Some(t) = &self.0 {
+            req.metadata_mut().insert(
+                "authorization",
+                format!("Bearer {t}").parse().expect("parse header"),
+            );
+        }
+        Ok(req)
+    }
+}
+
+/// Connect a raw tonic client with an optional Bearer token injected via
+/// metadata.
+async fn make_client_with_token(
+    addr: &str,
+    token: Option<&str>,
+) -> FdbGatewayClient<
+    tonic::service::interceptor::InterceptedService<tonic::transport::Channel, BearerInterceptor>,
+> {
+    let channel = tonic::transport::Channel::from_shared(format!("http://{addr}"))
+        .expect("build channel")
+        .connect()
+        .await
+        .expect("connect");
+    FdbGatewayClient::with_interceptor(channel, BearerInterceptor(token.map(str::to_string)))
+}
+
+#[tokio::test]
+async fn rbac_no_tenants_claim_allows_all() {
+    // A token without a `tenants` claim should be able to open any tenant (and
+    // root), preserving backward compatibility with pre-RBAC tokens.
+    let secret = "rbac-test-secret";
+    let addr = start_server_with_auth(secret).await;
+
+    let token = make_jwt(secret, None); // no tenants claim
+    let mut c = make_client_with_token(&addr, Some(&token)).await;
+
+    // Root keyspace
+    c.begin_transaction(BeginTransactionRequest {
+        tenant_name: String::new(),
+    })
+    .await
+    .expect("root access should be allowed without tenants claim");
+}
+
+#[tokio::test]
+async fn rbac_tenant_claim_allows_matching_tenant() {
+    let secret = "rbac-test-secret-2";
+    let addr = start_server_with_auth(secret).await;
+
+    let token = make_jwt(secret, Some(vec!["allowed-tenant"]));
+    let mut c = make_client_with_token(&addr, Some(&token)).await;
+
+    // Create the FDB tenant so the gateway can open it.
+    std::process::Command::new("fdbcli")
+        .args(["--exec", "tenant create allowed-tenant"])
+        .output()
+        .ok();
+
+    c.begin_transaction(BeginTransactionRequest {
+        tenant_name: "allowed-tenant".to_string(),
+    })
+    .await
+    .expect("allowed-tenant should be accessible");
+}
+
+#[tokio::test]
+async fn rbac_tenant_claim_denies_other_tenant() {
+    let secret = "rbac-test-secret-3";
+    let addr = start_server_with_auth(secret).await;
+
+    let token = make_jwt(secret, Some(vec!["alice"]));
+    let mut c = make_client_with_token(&addr, Some(&token)).await;
+
+    let err = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: "bob".to_string(),
+        })
+        .await
+        .expect_err("token for alice should be denied on bob");
+
+    assert_eq!(
+        err.code(),
+        tonic::Code::PermissionDenied,
+        "expected PERMISSION_DENIED, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn rbac_tenant_claim_denies_root_keyspace() {
+    // A token with an explicit tenants list that does NOT contain "" must be
+    // denied from the root keyspace.
+    let secret = "rbac-test-secret-4";
+    let addr = start_server_with_auth(secret).await;
+
+    let token = make_jwt(secret, Some(vec!["some-tenant"])); // no "" entry
+    let mut c = make_client_with_token(&addr, Some(&token)).await;
+
+    let err = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(), // root keyspace
+        })
+        .await
+        .expect_err("root keyspace should be denied when not in tenants list");
+
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+}
+
+#[tokio::test]
+async fn rbac_empty_tenants_claim_denies_all() {
+    // tenants: [] → no access anywhere.
+    let secret = "rbac-test-secret-5";
+    let addr = start_server_with_auth(secret).await;
+
+    let token = make_jwt(secret, Some(vec![])); // empty list
+    let mut c = make_client_with_token(&addr, Some(&token)).await;
+
+    let err = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
+        .await
+        .expect_err("empty tenants list should deny all access");
+
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+}
+
+#[tokio::test]
+async fn rbac_no_token_rejected_when_auth_enabled() {
+    let secret = "rbac-test-secret-6";
+    let addr = start_server_with_auth(secret).await;
+
+    // Connect without any token.
+    let mut c = make_client_with_token(&addr, None).await;
+
+    let err = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+        })
+        .await
+        .expect_err("missing token should be rejected");
+
+    assert_eq!(err.code(), tonic::Code::Unauthenticated);
 }
