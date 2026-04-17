@@ -5,19 +5,25 @@ A gRPC gateway for [FoundationDB](https://www.foundationdb.org/) written in Rust
 ## How it works
 
 ```
-TypeScript/Python/Rust client  ──gRPC──►  fdb-gateway (Rust)  ──FDB C API──►  FoundationDB
+TypeScript/Python/Rust client  ──gRPC / gRPC-Web──►  fdb-gateway (Rust)  ──FDB C API──►  FoundationDB
+Browser / curl                 ──HTTP+JSON────────►  (same port or HTTP_ADDR)
 ```
 
 The gateway holds server-side FDB transactions identified by UUID. Clients open a transaction, perform reads/writes using that ID, then commit or roll back. Keys use [FDB tuple encoding](https://github.com/apple/foundationdb/blob/main/design/tuple.md) for lexicographic ordering — the gateway treats them as opaque bytes.
+
+Three wire protocols are supported on the same binary:
+- **gRPC** (default, HTTP/2 + binary protobuf) — for Rust/Python/TypeScript clients and grpcurl
+- **gRPC-Web** (same port, HTTP/1.1-compatible) — for browsers and HTTP/1.1-only proxies
+- **HTTP+JSON** (optional `HTTP_ADDR` port) — plain REST+JSON for curl, scripts, and environments without gRPC tooling
 
 ## Quick start
 
 ```bash
 # Build images (once, or after any code change)
-docker-compose build
+docker compose build
 
 # Start FDB + gateway
-docker-compose up
+docker compose up
 ```
 
 The gateway listens on `localhost:50051`.
