@@ -1013,6 +1013,8 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `TLS_KEY_FILE` | _(unset)_ | Path to TLS private key PEM. |
 | `TLS_CLIENT_CA_FILE` | _(unset)_ | Path to PEM CA that client certificates must be signed by. Requires `TLS_CERT_FILE`/`TLS_KEY_FILE`. When set, mTLS is enforced — clients that do not present a valid cert are rejected. |
 | `JWT_SECRET` | _(unset)_ | HS256 signing secret. When set, every gRPC call must carry `Authorization: Bearer <token>`. |
+| `JWT_AUDIENCE` | _(unset)_ | Expected `aud` claim. When set, tokens that do not include this audience are rejected. |
+| `JWT_ISSUER` | _(unset)_ | Expected `iss` claim. When set, tokens from a different issuer are rejected. |
 | `CB_ERROR_THRESHOLD` | `5` | FDB errors within the rolling window before the circuit trips to open. |
 | `CB_WINDOW_SECS` | `10` | Duration of the rolling error window in seconds. |
 | `CB_OPEN_SECS` | `30` | Seconds to stay open before probing (transitioning to half-open). |
@@ -1095,7 +1097,15 @@ fdb-gateway-cli \
 
 ### JWT authentication
 
-JWT auth is opt-in. Set `JWT_SECRET` to enable it; leave it unset to allow unauthenticated access. When enabled, every gRPC call must include an `Authorization: Bearer <token>` metadata header. Tokens are validated as HS256 JWTs.
+JWT auth is opt-in. Set `JWT_SECRET` to enable it; leave it unset to allow unauthenticated access. When enabled, every gRPC call must include an `Authorization: Bearer <token>` metadata header. Tokens are validated as HS256 JWTs with expiry (`exp`) checked on every request.
+
+For defence-in-depth, also set `JWT_AUDIENCE` and `JWT_ISSUER` to reject tokens minted for other services that happen to share the same secret:
+
+```bash
+JWT_SECRET=mysecret JWT_AUDIENCE=fdb-gateway JWT_ISSUER=https://auth.example.com cargo run
+```
+
+Tokens that do not carry the expected `aud` or `iss` claims are rejected with `UNAUTHENTICATED`.
 
 Generate a dev token:
 
@@ -1145,7 +1155,7 @@ When JWT auth is enabled, you can restrict a token to a subset of tenants by inc
 | `["", "alice"]` | ✅ — `""` = root | ✅ |
 | `[]` | ❌ | ❌ — no access at all |
 
-The check runs at `BeginTransaction` and `Watch` (the only RPCs that specify a `tenant_name`). Subsequent calls (`Get`, `Set`, `Commit`, …) operate on an already-opened transaction that is already scoped by FDB. Violations return gRPC status `PERMISSION_DENIED`.
+The tenant check runs at `BeginTransaction`, `ExecutePipeline`, and `Watch`. All subsequent data-plane RPCs (`Get`, `Set`, `Commit`, `Rollback`, `GetRange`, …) additionally enforce **transaction ownership**: a request is rejected unless its JWT `sub` matches the `sub` of the token that opened the transaction. This prevents one authenticated principal from reading, writing, or committing another principal's in-flight transaction. Violations return gRPC status `PERMISSION_DENIED`.
 
 **Example token payloads:**
 
@@ -1662,7 +1672,9 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 
 ### Security
 - [x] **mTLS** — mutual TLS so clients present certificates validated against a CA
-- [x] **RBAC** — `tenants` JWT claim maps tokens to allowed FDB tenants; enforced at `BeginTransaction` and `Watch` before touching FDB
+- [x] **RBAC** — `tenants` JWT claim maps tokens to allowed FDB tenants; enforced at `BeginTransaction`, `ExecutePipeline`, and `Watch`
+- [x] **Transaction ownership** — data-plane RPCs (`Get`, `Set`, `Commit`, `Rollback`, etc.) enforce that the caller's JWT `sub` matches the principal that opened the transaction, preventing cross-principal transaction hijacking
+- [x] **JWT audience/issuer validation** — optional `JWT_AUDIENCE` and `JWT_ISSUER` env vars reject tokens minted for other services sharing the same secret
 - [ ] **Value encryption** — transparent AES-256-GCM encryption of values at the gateway layer
 - [ ] **Audit log** — append-only log of every write and delete with timestamp, JWT subject, key, and operation; supports compliance requirements without FDB-level auditing
 

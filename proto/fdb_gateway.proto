@@ -190,7 +190,10 @@ message PipelineCommandResult {
   }
 }
 
-message ExecutePipelineRequest  { repeated PipelineCommand       commands = 1; }
+message ExecutePipelineRequest {
+  repeated PipelineCommand commands    = 1;
+  string                   tenant_name = 2; // empty = root keyspace; non-empty = FDB tenant-scoped
+}
 message ExecutePipelineResponse { repeated PipelineCommandResult results  = 1; }
 
 // --- Watch ---

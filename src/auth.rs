@@ -33,25 +33,41 @@ pub(crate) struct Claims {
 #[derive(Clone)]
 pub struct AuthInterceptor {
     secret: Option<Arc<String>>,
+    /// Optional audience claim to require. Reads from `JWT_AUDIENCE` env var.
+    audience: Option<String>,
+    /// Optional issuer claim to require. Reads from `JWT_ISSUER` env var.
+    issuer: Option<String>,
 }
 
 impl AuthInterceptor {
-    /// Read `JWT_SECRET` from the environment. Returns an interceptor that is
-    /// a no-op if the variable is absent.
+    /// Read `JWT_SECRET`, `JWT_AUDIENCE`, and `JWT_ISSUER` from the environment.
+    /// Returns an interceptor that is a no-op if `JWT_SECRET` is absent.
     pub fn from_env() -> Self {
         let secret = std::env::var("JWT_SECRET").ok().map(Arc::new);
+        let audience = std::env::var("JWT_AUDIENCE").ok();
+        let issuer = std::env::var("JWT_ISSUER").ok();
         if secret.is_some() {
-            tracing::info!("JWT authentication enabled");
+            tracing::info!(
+                audience = ?audience,
+                issuer = ?issuer,
+                "JWT authentication enabled"
+            );
         } else {
             tracing::info!("JWT authentication disabled (JWT_SECRET not set)");
         }
-        Self { secret }
+        Self {
+            secret,
+            audience,
+            issuer,
+        }
     }
 
     /// Construct directly from a secret string (useful in tests and tooling).
     pub fn from_secret(secret: impl Into<String>) -> Self {
         Self {
             secret: Some(Arc::new(secret.into())),
+            audience: None,
+            issuer: None,
         }
     }
 }
@@ -72,7 +88,13 @@ impl Interceptor for AuthInterceptor {
             .ok_or_else(|| Status::unauthenticated("missing or invalid authorization header"))?;
 
         let key = DecodingKey::from_secret(secret.as_bytes());
-        let validation = Validation::new(Algorithm::HS256);
+        let mut validation = Validation::new(Algorithm::HS256);
+        if let Some(aud) = &self.audience {
+            validation.set_audience(&[aud.as_str()]);
+        }
+        if let Some(iss) = &self.issuer {
+            validation.set_issuer(&[iss.as_str()]);
+        }
 
         let token_data = decode::<Claims>(token, &key, &validation)
             .map_err(|_| Status::unauthenticated("invalid or expired token"))?;

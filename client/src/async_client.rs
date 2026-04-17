@@ -255,6 +255,11 @@ impl AsyncFdbGatewayClient {
         PipelineBuilder::new(self.stub.clone())
     }
 
+    /// Create a [`PipelineBuilder`] scoped to the given FDB tenant.
+    pub fn pipeline_with_tenant(&self, tenant: &str) -> PipelineBuilder {
+        PipelineBuilder::new_with_tenant(self.stub.clone(), tenant)
+    }
+
     /// Block until the given key changes in FDB, then return.
     ///
     /// The gateway registers a watch on the key, commits a short-lived

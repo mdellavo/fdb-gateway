@@ -149,6 +149,14 @@ impl FdbGatewayClient {
         }
     }
 
+    /// Create a [`SyncPipelineBuilder`] scoped to the given FDB tenant.
+    pub fn pipeline_with_tenant(&self, tenant: &str) -> SyncPipelineBuilder {
+        SyncPipelineBuilder {
+            inner: self.inner.pipeline_with_tenant(tenant),
+            rt: Arc::clone(&self.rt),
+        }
+    }
+
     /// Execute `f` inside a transaction, retrying automatically on FDB
     /// conflicts (`ABORTED` status).
     ///

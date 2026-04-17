@@ -58,6 +58,7 @@ pub enum PipelineResult {
 pub struct PipelineBuilder {
     pub(crate) stub: Stub,
     pub(crate) commands: Vec<PipelineCommand>,
+    pub(crate) tenant_name: String,
 }
 
 impl PipelineBuilder {
@@ -65,6 +66,15 @@ impl PipelineBuilder {
         Self {
             stub,
             commands: Vec::new(),
+            tenant_name: String::new(),
+        }
+    }
+
+    pub(crate) fn new_with_tenant(stub: Stub, tenant_name: impl Into<String>) -> Self {
+        Self {
+            stub,
+            commands: Vec::new(),
+            tenant_name: tenant_name.into(),
         }
     }
 
@@ -293,6 +303,7 @@ impl PipelineBuilder {
             .stub
             .execute_pipeline(ExecutePipelineRequest {
                 commands: self.commands,
+                tenant_name: self.tenant_name,
             })
             .await?
             .into_inner();

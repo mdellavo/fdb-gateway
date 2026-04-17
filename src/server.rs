@@ -34,8 +34,11 @@ pub struct TxnState {
     /// whether to call `get_versionstamp()` (which hangs if no such mutations exist).
     has_vs_mutations: bool,
     /// The tenant this transaction was opened against (empty = root keyspace).
-    /// Stored for audit logging and future per-transaction RBAC checks.
     pub tenant_name: String,
+    /// `sub` claim of the JWT that opened this transaction. `None` when auth is
+    /// disabled or the token carried no `sub`.  Used by `check_txn_ownership` to
+    /// prevent one principal from operating on another principal's transaction.
+    pub owner_sub: Option<String>,
 }
 
 type TxnEntry = Arc<Mutex<TxnState>>;
@@ -100,6 +103,27 @@ fn check_tenant_access(claims: Option<&Claims>, tenant_name: &str) -> Result<(),
                 tenant_name
             }
         )))
+    }
+}
+
+/// Verify that `claims` belong to the same principal that opened `state`'s
+/// transaction.  Prevents one authenticated user from reading, writing, or
+/// committing another user's in-flight transaction.
+///
+/// When auth is disabled (`claims` is `None`) every call is allowed through.
+fn check_txn_ownership(claims: Option<&Claims>, state: &TxnState) -> Result<(), Status> {
+    let Some(claims) = claims else {
+        return Ok(()); // auth disabled
+    };
+    match (&state.owner_sub, &claims.sub) {
+        // Both sides lack a sub claim — can't distinguish principals, allow.
+        (None, None) => Ok(()),
+        // Matching sub claims — same principal.
+        (Some(owner), Some(caller)) if owner == caller => Ok(()),
+        // Any other combination means a different (or unknown) principal.
+        _ => Err(Status::permission_denied(
+            "transaction belongs to a different principal",
+        )),
     }
 }
 
@@ -253,6 +277,7 @@ impl FdbGateway for GatewayServer {
                         trx: Some(trx),
                         has_vs_mutations: false,
                         tenant_name: req.tenant_name.clone(),
+                        owner_sub: claims.as_deref().and_then(|c| c.sub.clone()),
                     })),
                 ),
             );
@@ -273,6 +298,7 @@ impl FdbGateway for GatewayServer {
         request: Request<CommitRequest>,
     ) -> Result<Response<CommitResponse>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let id = request.into_inner().transaction_id;
         let span = tracing::info_span!(
             "fdb.commit",
@@ -287,6 +313,12 @@ impl FdbGateway for GatewayServer {
 
         let result = (async {
             self.circuit_breaker.check()?;
+            // Verify ownership before removing; a not_found here is fine (reaper or race).
+            {
+                let entry = self.get_entry(&id)?;
+                let state = entry.lock().await;
+                check_txn_ownership(claims.as_deref(), &state)?;
+            }
             let (_, (_, entry)) = self
                 .transactions
                 .remove(&id)
@@ -339,6 +371,7 @@ impl FdbGateway for GatewayServer {
 
     async fn rollback(&self, request: Request<RollbackRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let id = request.into_inner().transaction_id;
         let span = tracing::info_span!(
             "fdb.rollback",
@@ -350,15 +383,23 @@ impl FdbGateway for GatewayServer {
         );
         let _enter = span.enter();
 
-        let result = self
-            .transactions
-            .remove(&id)
-            .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))
-            .map(|_| {
-                // Dropping the transaction aborts it in FDB automatically.
-                self.metrics.active_transactions.dec();
-                Response::new(())
-            });
+        let result = async {
+            // Verify ownership before removing; drop lock before touching the map.
+            let entry = self.get_entry(&id)?;
+            let state = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &state)?;
+            drop(state);
+            drop(entry);
+            self.transactions
+                .remove(&id)
+                .ok_or_else(|| Status::not_found(format!("transaction {id} not found")))
+                .map(|_| {
+                    // Dropping the transaction aborts it in FDB automatically.
+                    self.metrics.active_transactions.dec();
+                    Response::new(())
+                })
+        }
+        .await;
         self.metrics.record_rpc("rollback", start, result.is_ok());
         result
     }
@@ -370,6 +411,7 @@ impl FdbGateway for GatewayServer {
         request: Request<GetReadVersionRequest>,
     ) -> Result<Response<GetReadVersionResponse>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -387,6 +429,7 @@ impl FdbGateway for GatewayServer {
             self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -413,6 +456,7 @@ impl FdbGateway for GatewayServer {
         request: Request<SetReadVersionRequest>,
     ) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -429,6 +473,7 @@ impl FdbGateway for GatewayServer {
         let result = (async {
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -446,6 +491,7 @@ impl FdbGateway for GatewayServer {
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -472,6 +518,7 @@ impl FdbGateway for GatewayServer {
             // transaction, matching FDB's own serialization semantics.
             let results = {
                 let guard = entry.lock().await;
+                check_txn_ownership(claims.as_deref(), &guard)?;
                 let trx = guard
                     .trx
                     .as_ref()
@@ -511,6 +558,7 @@ impl FdbGateway for GatewayServer {
 
     async fn set(&self, request: Request<SetRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -530,6 +578,7 @@ impl FdbGateway for GatewayServer {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -555,6 +604,7 @@ impl FdbGateway for GatewayServer {
 
     async fn delete(&self, request: Request<DeleteRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -574,6 +624,7 @@ impl FdbGateway for GatewayServer {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -595,6 +646,7 @@ impl FdbGateway for GatewayServer {
         request: Request<ClearRangeRequest>,
     ) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let span = tracing::info_span!(
@@ -613,6 +665,7 @@ impl FdbGateway for GatewayServer {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -644,6 +697,7 @@ impl FdbGateway for GatewayServer {
 
     async fn mutate(&self, request: Request<MutateRequest>) -> Result<Response<()>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
         let fdb_op = proto_to_fdb_mutation(req.mutation_type)?;
@@ -663,6 +717,7 @@ impl FdbGateway for GatewayServer {
             let entry = self.get_entry(&req.transaction_id)?;
 
             let mut guard = entry.lock().await;
+            check_txn_ownership(claims.as_deref(), &guard)?;
             let trx = guard
                 .trx
                 .as_ref()
@@ -700,6 +755,7 @@ impl FdbGateway for GatewayServer {
         request: Request<GetRangeRequest>,
     ) -> Result<Response<Self::GetRangeStream>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
 
@@ -723,6 +779,15 @@ impl FdbGateway for GatewayServer {
         let entry = self
             .get_entry(&req.transaction_id)
             .inspect_err(|_| self.metrics.record_rpc("get_range", start, false))?;
+
+        // Verify ownership before the stream task is spawned.
+        {
+            let state = entry.lock().await;
+            if let Err(e) = check_txn_ownership(claims.as_deref(), &state) {
+                self.metrics.record_rpc("get_range", start, false);
+                return Err(e);
+            }
+        }
 
         let low = req
             .low
@@ -873,6 +938,7 @@ impl FdbGateway for GatewayServer {
         request: Request<GetMappedRangeRequest>,
     ) -> Result<Response<Self::GetMappedRangeStream>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
         let req = request.into_inner();
 
@@ -896,6 +962,15 @@ impl FdbGateway for GatewayServer {
         let entry = self
             .get_entry(&req.transaction_id)
             .inspect_err(|_| self.metrics.record_rpc("get_mapped_range", start, false))?;
+
+        // Verify ownership before the stream task is spawned.
+        {
+            let state = entry.lock().await;
+            if let Err(e) = check_txn_ownership(claims.as_deref(), &state) {
+                self.metrics.record_rpc("get_mapped_range", start, false);
+                return Err(e);
+            }
+        }
 
         let low = req
             .low
@@ -1055,8 +1130,11 @@ impl FdbGateway for GatewayServer {
         request: Request<ExecutePipelineRequest>,
     ) -> Result<Response<ExecutePipelineResponse>, Status> {
         let start = Instant::now();
+        let claims = request.extensions().get::<Arc<Claims>>().cloned();
         let parent = parent_cx(&request);
-        let cmds = request.into_inner().commands;
+        let req = request.into_inner();
+        let cmds = req.commands;
+        let tenant_name = req.tenant_name;
 
         let span = tracing::info_span!(
             "fdb.execute_pipeline",
@@ -1071,14 +1149,24 @@ impl FdbGateway for GatewayServer {
 
         let result = (async {
             self.circuit_breaker.check()?;
-            let mut trx = Some(self.db.create_trx().map_err(|e| {
-                self.metrics
-                    .fdb_errors
-                    .with_label_values(&["execute_pipeline"])
-                    .inc();
-                self.circuit_breaker.record_error();
-                Status::internal(e.to_string())
-            })?);
+            check_tenant_access(claims.as_deref(), &tenant_name)?;
+            let mut trx = Some(
+                if tenant_name.is_empty() {
+                    self.db.create_trx()
+                } else {
+                    self.db
+                        .open_tenant(tenant_name.as_bytes())
+                        .and_then(|t| t.create_trx())
+                }
+                .map_err(|e| {
+                    self.metrics
+                        .fdb_errors
+                        .with_label_values(&["execute_pipeline"])
+                        .inc();
+                    self.circuit_breaker.record_error();
+                    Status::internal(e.to_string())
+                })?,
+            );
 
             let mut results: Vec<PipelineCommandResult> = Vec::with_capacity(cmds.len());
             let mut committed = false;
