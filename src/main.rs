@@ -10,12 +10,14 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
+use fdb_gateway::http_json::{http_json_server, TlsConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::otel::{init_tracer, TracingInterceptor};
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::{Certificate, Identity, ServerTlsConfig};
+use tonic_web::GrpcWebLayer;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -74,12 +76,13 @@ async fn main() -> anyhow::Result<()> {
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = GatewayServer::new(db, metrics, cb);
+    let svc = Arc::new(GatewayServer::new(db, metrics, cb));
     let auth_interceptor = AuthInterceptor::from_env();
 
     // Keep a handle to the transaction map so we can drain it after the gRPC
     // server has fully drained in-flight RPCs.
     let transactions = Arc::clone(&svc.transactions);
+    let svc_for_http = Arc::clone(&svc);
 
     let addr: SocketAddr = std::env::var("LISTEN_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:50051".to_string())
@@ -96,12 +99,38 @@ async fn main() -> anyhow::Result<()> {
         metrics_addr,
         Arc::clone(&registry),
         health_db,
-        shutdown_rx,
+        shutdown_rx.clone(),
     ));
+
+    if let Ok(http_addr_str) = std::env::var("HTTP_ADDR") {
+        let http_addr: SocketAddr = http_addr_str.parse()?;
+        let http_tls = match (
+            std::env::var("TLS_CERT_FILE").ok(),
+            std::env::var("TLS_KEY_FILE").ok(),
+        ) {
+            (Some(cert_path), Some(key_path)) => Some(TlsConfig {
+                cert_path,
+                key_path,
+                client_ca_path: std::env::var("TLS_CLIENT_CA_FILE").ok(),
+            }),
+            _ => None,
+        };
+        tokio::spawn(http_json_server(
+            http_addr,
+            Arc::clone(&svc_for_http),
+            http_tls,
+            shutdown_rx,
+        ));
+    }
 
     // TracingInterceptor (outer) runs first: extracts traceparent and stores
     // the OTel Context in request extensions before auth runs.
+    // GrpcWebLayer (outermost) translates gRPC-Web framing to standard gRPC
+    // before interceptors see the request, so JWT, RBAC, and tracing all work
+    // unchanged.  accept_http1(true) is required for gRPC-Web over HTTP/1.1.
     let mut builder = tonic::transport::Server::builder()
+        .accept_http1(true)
+        .layer(GrpcWebLayer::new())
         .layer(tonic::service::interceptor(TracingInterceptor))
         .layer(tonic::service::interceptor(auth_interceptor));
 
@@ -109,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
     //   • accept compressed requests from clients that send them, and
     //   • compress responses when the client advertises it can accept them
     //     (via the grpc-accept-encoding request header).
-    let gateway_svc = FdbGatewayServer::new(svc)
+    let gateway_svc = FdbGatewayServer::new((*svc).clone())
         .accept_compressed(CompressionEncoding::Gzip)
         .accept_compressed(CompressionEncoding::Zstd)
         .send_compressed(CompressionEncoding::Gzip)

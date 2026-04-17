@@ -72,6 +72,28 @@ impl AuthInterceptor {
     }
 }
 
+/// Validate a JWT token string against the given secret/audience/issuer.
+///
+/// Returns the decoded [`Claims`] on success, or a [`jsonwebtoken::errors::Error`] on failure.
+/// Extracted so that both [`AuthInterceptor`] and the HTTP+JSON middleware can share the logic.
+pub(crate) fn validate_token(
+    secret: &str,
+    audience: Option<&str>,
+    issuer: Option<&str>,
+    token: &str,
+) -> Result<Claims, jsonwebtoken::errors::Error> {
+    let key = DecodingKey::from_secret(secret.as_bytes());
+    let mut validation = Validation::new(Algorithm::HS256);
+    if let Some(aud) = audience {
+        validation.set_audience(&[aud]);
+    }
+    if let Some(iss) = issuer {
+        validation.set_issuer(&[iss]);
+    }
+    let token_data = decode::<Claims>(token, &key, &validation)?;
+    Ok(token_data.claims)
+}
+
 impl Interceptor for AuthInterceptor {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
         // Fast path: auth disabled.
@@ -87,22 +109,18 @@ impl Interceptor for AuthInterceptor {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(|| Status::unauthenticated("missing or invalid authorization header"))?;
 
-        let key = DecodingKey::from_secret(secret.as_bytes());
-        let mut validation = Validation::new(Algorithm::HS256);
-        if let Some(aud) = &self.audience {
-            validation.set_audience(&[aud.as_str()]);
-        }
-        if let Some(iss) = &self.issuer {
-            validation.set_issuer(&[iss.as_str()]);
-        }
+        let claims = validate_token(
+            secret,
+            self.audience.as_deref(),
+            self.issuer.as_deref(),
+            token,
+        )
+        .map_err(|_| Status::unauthenticated("invalid or expired token"))?;
 
-        let token_data = decode::<Claims>(token, &key, &validation)
-            .map_err(|_| Status::unauthenticated("invalid or expired token"))?;
-
-        tracing::debug!(sub = ?token_data.claims.sub, "JWT validated");
+        tracing::debug!(sub = ?claims.sub, "JWT validated");
 
         // Propagate claims to handlers via request extensions.
-        request.extensions_mut().insert(Arc::new(token_data.claims));
+        request.extensions_mut().insert(Arc::new(claims));
 
         Ok(request)
     }

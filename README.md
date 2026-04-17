@@ -24,7 +24,7 @@ The gateway listens on `localhost:50051`.
 
 ## Clients
 
-Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, mTLS, JWT auth, and message compression (gzip/zstd).
+Three client libraries are provided. All support the same feature set: transactions, range scans, mapped-range scans (secondary-index lookups), keyspace prefixes, pipeline (batch) transactions, snapshot reads, atomic mutations, read-version pinning, key watches, per-transaction metrics, TLS, mTLS, JWT auth, and message compression (gzip/zstd). The gateway also exposes gRPC-Web on the same port and an optional HTTP+JSON endpoint for curl/browser access.
 
 ### TypeScript / Node.js
 
@@ -1022,6 +1022,7 @@ The sync client exposes the same methods: `tr.get_read_version() -> Result<i64>`
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry OTLP gRPC endpoint. Set to `http://jaeger:4317` when using the tracing Compose profile. |
 | `OTEL_SERVICE_NAME` | `fdb-gateway` | Service name reported in distributed traces. |
 | `OTEL_SDK_DISABLED` | `false` | Set `true` to disable distributed tracing entirely. |
+| `HTTP_ADDR` | _(unset)_ | When set (e.g. `0.0.0.0:8080`), starts the HTTP+JSON transcoding server on this address. Reads the same `TLS_CERT_FILE`/`TLS_KEY_FILE`/`TLS_CLIENT_CA_FILE` env vars for TLS/mTLS. Leave unset to disable. |
 
 ### Access logs
 
@@ -1206,6 +1207,83 @@ Generate a scoped dev token:
 ```bash
 JWT_SECRET=mysecret python scripts/gen-dev-token.py --sub alice-service \
   --extra '{"tenants": ["alice"]}'
+```
+
+### gRPC-Web
+
+The gateway speaks native gRPC (HTTP/2 + binary protobuf) **and** [gRPC-Web](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md) on the same port (`LISTEN_ADDR`). gRPC-Web is the binary-framed variant that works over HTTP/1.1 and through HTTP proxies that don't support HTTP/2.
+
+Browser clients and environments that terminate HTTP/2 at a load balancer can connect without any proxy or translation layer.
+
+All 15 RPCs are supported, including the three server-streaming ones (`GetRange`, `GetMappedRange`, `Watch`). JWT authentication, TLS, and mTLS all apply identically.
+
+### HTTP+JSON transcoding
+
+When `HTTP_ADDR` is set, the gateway starts a second listener that exposes every RPC as a plain JSON endpoint — no protobuf library needed. This is useful for quick scripting, CLI tools, and environments where gRPC tooling is unavailable.
+
+**URL convention** — `POST /fdb_gateway.v1.FdbGateway/<MethodName>`
+
+**Request**: `Content-Type: application/json`  
+**Response**: JSON-encoded protobuf response (proto3 JSON mapping — bytes are base64url, enums are strings)  
+**Errors**: JSON body `{"code": <int>, "message": "..."}` with an appropriate HTTP status code
+
+**Streaming RPCs** (`GetRange`, `GetMappedRange`, `Watch`): add `Accept: text/event-stream` to receive responses as [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events). Each page/event is a `data:` line with a JSON-encoded protobuf message.
+
+#### Smoke test (no auth)
+
+```bash
+HTTP_ADDR=0.0.0.0:8080 cargo run &
+
+# Ping
+curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/Ping \
+  -H "Content-Type: application/json" -d '{"sentAt": 0}' | jq .
+
+# Transaction lifecycle
+TXN=$(curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/BeginTransaction \
+  -H "Content-Type: application/json" -d '{"tenantName": ""}' | jq -r .transactionId)
+
+curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/Set \
+  -H "Content-Type: application/json" \
+  -d "{\"transactionId\": \"$TXN\", \"entries\": [{\"key\": {\"packed\": \"\"}, \"value\": \"aGVsbG8=\"}]}"
+
+curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/Commit \
+  -H "Content-Type: application/json" -d "{\"transactionId\": \"$TXN\"}" | jq .
+```
+
+#### With JWT
+
+```bash
+JWT_SECRET=mysecret HTTP_ADDR=0.0.0.0:8080 cargo run &
+TOKEN=$(JWT_SECRET=mysecret python scripts/gen-dev-token.py)
+
+curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/Ping \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"sentAt": 0}' | jq .
+```
+
+#### With TLS
+
+```bash
+TLS_CERT_FILE=certs/server.crt TLS_KEY_FILE=certs/server.key \
+HTTP_ADDR=0.0.0.0:8443 cargo run &
+
+curl --cacert certs/ca.crt -s -X POST \
+  https://localhost:8443/fdb_gateway.v1.FdbGateway/Ping \
+  -H "Content-Type: application/json" -d '{"sentAt": 0}' | jq .
+```
+
+#### Streaming with SSE
+
+```bash
+TXN=$(curl -s -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/BeginTransaction \
+  -H "Content-Type: application/json" -d '{"tenantName": ""}' | jq -r .transactionId)
+
+# GetRange — each SSE event is a GetRangePage JSON object
+curl -s -N -X POST http://localhost:8080/fdb_gateway.v1.FdbGateway/GetRange \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d "{\"transactionId\": \"$TXN\", \"low\": {\"packed\": \"\"}, \"high\": {\"packed\": \"/w==\"}}"
 ```
 
 ### Circuit breaker
@@ -1710,7 +1788,7 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 - [ ] **Audit log** — append-only log of every write and delete with timestamp, JWT subject, key, and operation; supports compliance requirements without FDB-level auditing
 
 ### Developer Experience
-- [ ] **gRPC-Web / HTTP+JSON transcoding** — expose operations over HTTP/JSON for browser clients and curl
+- [x] **gRPC-Web / HTTP+JSON transcoding** — gRPC-Web on the existing port; HTTP+JSON on configurable `HTTP_ADDR` with SSE for streaming, JWT, TLS, and mTLS
 - [ ] **Cursor-based pagination** — stateless page-token alternative to streaming `GetRange`
 - [x] **Compression** — gRPC message compression (`gzip`/`zstd`) for large-value workloads via tonic `CompressionEncoding`
 - [ ] **Additional language SDKs** — Go, Java, Ruby clients following the existing pattern

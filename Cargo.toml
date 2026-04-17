@@ -42,6 +42,15 @@ opentelemetry            = { version = "0.27", features = ["trace"] }
 opentelemetry_sdk        = { version = "0.27", features = ["rt-tokio"] }
 opentelemetry-otlp       = { version = "0.27", features = ["grpc-tonic"] }
 tracing-opentelemetry    = "0.28"
+tonic-web                = "0.12"
+prost-reflect            = { version = "0.14", features = ["serde"] }
+rustls                   = { version = "0.23", features = ["ring"] }
+rustls-pemfile           = "2"
+rustls-pki-types         = "1"
+tokio-rustls             = "0.26"
+hyper                    = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util               = { version = "0.1", features = ["server", "server-auto", "tokio"] }
+tower                    = "0.4"
 
 [dev-dependencies]
 tokio-stream  = "0.1"

@@ -186,11 +186,12 @@ fn proto_to_fdb_mutation(t: i32) -> Result<FdbMutationType, Status> {
 /// 5 seconds, so we clean up a half-second after that hard limit.
 const TXN_TTL: Duration = Duration::from_millis(5500);
 
+#[derive(Clone)]
 pub struct GatewayServer {
-    db: Database,
+    pub(crate) db: Arc<Database>,
     pub transactions: Arc<TransactionMap>,
-    metrics: Arc<Metrics>,
-    circuit_breaker: Arc<CircuitBreaker>,
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) circuit_breaker: Arc<CircuitBreaker>,
 }
 
 impl GatewayServer {
@@ -198,7 +199,7 @@ impl GatewayServer {
         let transactions = Arc::new(DashMap::new());
         Self::spawn_reaper(Arc::clone(&transactions), Arc::clone(&metrics));
         Self {
-            db,
+            db: Arc::new(db),
             transactions,
             metrics,
             circuit_breaker,
