@@ -481,6 +481,12 @@ async fn handle_watch(
 // ---------- router ----------------------------------------------------------
 
 fn json_router(gateway: Arc<GatewayServer>, auth: AuthState) -> Router {
+    use tower_http::cors::{Any, CorsLayer};
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
     Router::new()
         .route("/fdb_gateway.v1.FdbGateway/Ping", post(handle_ping))
         .route(
@@ -519,6 +525,7 @@ fn json_router(gateway: Arc<GatewayServer>, auth: AuthState) -> Router {
         )
         .route("/fdb_gateway.v1.FdbGateway/Watch", post(handle_watch))
         .route_layer(middleware::from_fn_with_state(auth, jwt_middleware))
+        .layer(cors)
         .with_state(gateway)
 }
 

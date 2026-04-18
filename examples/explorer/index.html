@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FDB Gateway Explorer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <h1>FDB Gateway Explorer</h1>
+</header>
+
+<main>
+  <!-- Config panel -->
+  <section id="config-panel">
+    <div class="config-row">
+      <label for="server-url">Server URL</label>
+      <input id="server-url" type="text" value="http://localhost:8080" spellcheck="false">
+    </div>
+    <div class="config-row">
+      <label for="jwt-token">JWT Token <span class="hint">(leave empty if auth disabled)</span></label>
+      <input id="jwt-token" type="text" placeholder="eyJ..." spellcheck="false">
+    </div>
+  </section>
+
+  <!-- Operation selector -->
+  <section id="op-panel">
+    <div class="op-row">
+      <label for="op-select">Operation</label>
+      <select id="op-select"></select>
+    </div>
+
+    <!-- Dynamic fields -->
+    <div id="fields-container"></div>
+
+    <div class="op-row actions">
+      <button id="send-btn">Send</button>
+      <button id="clear-btn" class="secondary">Clear</button>
+    </div>
+  </section>
+
+  <!-- Result panel -->
+  <section id="result-panel">
+    <div id="result-header">
+      <span id="result-label">Response</span>
+      <span id="status-badge" class="badge hidden"></span>
+      <button id="copy-btn" class="icon-btn" title="Copy JSON">&#128203;</button>
+    </div>
+    <pre id="result-output"><span class="placeholder">Response will appear here&hellip;</span></pre>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
