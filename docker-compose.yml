@@ -81,10 +81,12 @@ services:
       # - ./certs:/certs:ro   # mount dev certs when TLS env vars are set
     ports:
       - "50051:50051"
+      - "8080:8080"
       - "9090:9090"
     environment:
       FDB_CLUSTER_FILE: /etc/foundationdb/fdb.cluster
       RUST_LOG: info
+      HTTP_ADDR: 0.0.0.0:8080
       # To enable TLS: run scripts/gen-dev-certs.sh, then uncomment:
       # TLS_CERT_FILE: /certs/server.crt
       # TLS_KEY_FILE: /certs/server.key
