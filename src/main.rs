@@ -121,6 +121,7 @@ async fn main() -> anyhow::Result<()> {
             http_tls,
             shutdown_rx,
         ));
+        tracing::info!("http gateway listening on {}", http_addr);
     }
 
     // TracingInterceptor (outer) runs first: extracts traceparent and stores
