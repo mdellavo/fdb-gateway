@@ -5,12 +5,14 @@ use std::time::Instant;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
+use bytes::Bytes;
+
 use crate::async_transaction::AsyncTransaction;
 use crate::error::{Error, Result};
 use crate::interceptor::{BearerInterceptor, Stub};
 use crate::pipeline::PipelineBuilder;
 use crate::proto::fdb_gateway_client::FdbGatewayClient as ProtoClient;
-use crate::proto::{BeginTransactionRequest, PingRequest, WatchRequest};
+use crate::proto::{BeginTransactionRequest, PingRequest, TransactionOptions, WatchRequest};
 use crate::types::Key;
 
 /// Async gRPC client for fdb-gateway.
@@ -121,20 +123,31 @@ impl AsyncFdbGatewayClient {
         Ok(sent_at.elapsed())
     }
 
-    /// Open a new server-side FDB transaction.
-    pub async fn begin(&self) -> Result<AsyncTransaction> {
+    /// Shared implementation for all `begin*` variants.
+    async fn begin_inner(
+        &self,
+        tenant_name: String,
+        prefix: Option<Bytes>,
+        options: Option<TransactionOptions>,
+    ) -> Result<AsyncTransaction> {
         let resp = self
             .stub
             .clone()
             .begin_transaction(BeginTransactionRequest {
-                tenant_name: String::new(),
+                tenant_name,
+                options,
             })
             .await?
             .into_inner();
-        Ok(AsyncTransaction::new(
-            self.stub.clone(),
-            resp.transaction_id,
-        ))
+        Ok(match prefix {
+            Some(p) => AsyncTransaction::new_with_prefix(self.stub.clone(), resp.transaction_id, p),
+            None => AsyncTransaction::new(self.stub.clone(), resp.transaction_id),
+        })
+    }
+
+    /// Open a new server-side FDB transaction.
+    pub async fn begin(&self) -> Result<AsyncTransaction> {
+        self.begin_inner(String::new(), None, None).await
     }
 
     /// Open a new server-side FDB transaction scoped to a keyspace prefix.
@@ -159,19 +172,8 @@ impl AsyncFdbGatewayClient {
     /// # }
     /// ```
     pub async fn begin_with_prefix(&self, prefix: Key) -> Result<AsyncTransaction> {
-        let resp = self
-            .stub
-            .clone()
-            .begin_transaction(BeginTransactionRequest {
-                tenant_name: String::new(),
-            })
-            .await?
-            .into_inner();
-        Ok(AsyncTransaction::new_with_prefix(
-            self.stub.clone(),
-            resp.transaction_id,
-            prefix.into_bytes(),
-        ))
+        self.begin_inner(String::new(), Some(prefix.into_bytes()), None)
+            .await
     }
 
     /// Open a new server-side FDB transaction scoped to an FDB tenant.
@@ -196,18 +198,7 @@ impl AsyncFdbGatewayClient {
     /// # }
     /// ```
     pub async fn begin_with_tenant(&self, tenant: &str) -> Result<AsyncTransaction> {
-        let resp = self
-            .stub
-            .clone()
-            .begin_transaction(BeginTransactionRequest {
-                tenant_name: tenant.to_owned(),
-            })
-            .await?
-            .into_inner();
-        Ok(AsyncTransaction::new(
-            self.stub.clone(),
-            resp.transaction_id,
-        ))
+        self.begin_inner(tenant.to_owned(), None, None).await
     }
 
     /// Open a tenant-scoped transaction with a keyspace prefix.
@@ -219,19 +210,70 @@ impl AsyncFdbGatewayClient {
         prefix: Key,
         tenant: &str,
     ) -> Result<AsyncTransaction> {
-        let resp = self
-            .stub
-            .clone()
-            .begin_transaction(BeginTransactionRequest {
-                tenant_name: tenant.to_owned(),
-            })
-            .await?
-            .into_inner();
-        Ok(AsyncTransaction::new_with_prefix(
-            self.stub.clone(),
-            resp.transaction_id,
-            prefix.into_bytes(),
-        ))
+        self.begin_inner(tenant.to_owned(), Some(prefix.into_bytes()), None)
+            .await
+    }
+
+    /// Open a new transaction with explicit FDB transaction option flags.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn example() -> fdb_gateway_client::Result<()> {
+    /// use fdb_gateway_client::{AsyncFdbGatewayClient, FdbTransactionOptions};
+    ///
+    /// let client = AsyncFdbGatewayClient::connect("http://localhost:50051").await?;
+    ///
+    /// // Lower priority so this transaction yields to interactive workloads
+    /// let mut tr = client.begin_with_transaction_options(FdbTransactionOptions {
+    ///     priority_batch: true,
+    ///     causal_read_risky: true,
+    ///     ..Default::default()
+    /// }).await?;
+    /// tr.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn begin_with_transaction_options(
+        &self,
+        options: TransactionOptions,
+    ) -> Result<AsyncTransaction> {
+        self.begin_inner(String::new(), None, Some(options)).await
+    }
+
+    /// Open a prefix-scoped transaction with explicit FDB transaction option flags.
+    pub async fn begin_with_prefix_and_transaction_options(
+        &self,
+        prefix: Key,
+        options: TransactionOptions,
+    ) -> Result<AsyncTransaction> {
+        self.begin_inner(String::new(), Some(prefix.into_bytes()), Some(options))
+            .await
+    }
+
+    /// Open a tenant-scoped transaction with explicit FDB transaction option flags.
+    pub async fn begin_with_tenant_and_transaction_options(
+        &self,
+        tenant: &str,
+        options: TransactionOptions,
+    ) -> Result<AsyncTransaction> {
+        self.begin_inner(tenant.to_owned(), None, Some(options))
+            .await
+    }
+
+    /// Open a transaction with all options: tenant, prefix, and FDB transaction flags.
+    pub async fn begin_with_all(
+        &self,
+        tenant: Option<&str>,
+        prefix: Option<Key>,
+        options: Option<TransactionOptions>,
+    ) -> Result<AsyncTransaction> {
+        self.begin_inner(
+            tenant.unwrap_or("").to_owned(),
+            prefix.map(Key::into_bytes),
+            options,
+        )
+        .await
     }
 
     /// Create a [`PipelineBuilder`] for sending multiple commands in one RPC.

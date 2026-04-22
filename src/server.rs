@@ -24,7 +24,7 @@ use crate::proto::{
     GetResponse, Key, KeyResult, KeyValue, MappedKeyValue as ProtoMappedKeyValue, MutateRequest,
     MutationType as ProtoMutationType, PingRequest, PingResponse, PipelineCommandResult,
     PipelineCommitResult, PipelineGetRangeResult, PipelineGetResult, RollbackRequest,
-    SetReadVersionRequest, SetRequest, WatchRequest, WatchResponse,
+    SetReadVersionRequest, SetRequest, TransactionOptions, WatchRequest, WatchResponse,
 };
 
 pub struct TxnState {
@@ -182,6 +182,68 @@ fn proto_to_fdb_mutation(t: i32) -> Result<FdbMutationType, Status> {
     }
 }
 
+/// Apply `TransactionOptions` proto fields to a freshly created FDB transaction.
+///
+/// Called immediately after `create_trx()` / `tenant.create_trx()`, before the
+/// transaction is stored in the active-transaction map. Any option that fails to
+/// apply (e.g. an unsupported flag on this FDB version) returns `INTERNAL`.
+fn apply_transaction_options(
+    trx: &foundationdb::Transaction,
+    opts: &TransactionOptions,
+) -> Result<(), Status> {
+    use foundationdb::options::TransactionOption as Opt;
+
+    macro_rules! flag {
+        ($field:expr, $variant:expr) => {
+            if $field {
+                trx.set_option($variant)
+                    .map_err(|e| Status::internal(format!("set_option: {e}")))?;
+            }
+        };
+    }
+
+    flag!(opts.causal_read_risky, Opt::CausalReadRisky);
+    flag!(opts.read_your_writes_disable, Opt::ReadYourWritesDisable);
+    flag!(
+        opts.next_write_no_write_conflict_range,
+        Opt::NextWriteNoWriteConflictRange
+    );
+    flag!(opts.access_system_keys, Opt::AccessSystemKeys);
+    flag!(opts.read_system_keys, Opt::ReadSystemKeys);
+    flag!(opts.priority_batch, Opt::PriorityBatch);
+    flag!(opts.priority_system_immediate, Opt::PrioritySystemImmediate);
+    flag!(opts.snapshot_ryw_enable, Opt::SnapshotRywEnable);
+    flag!(opts.snapshot_ryw_disable, Opt::SnapshotRywDisable);
+    flag!(
+        opts.used_during_commit_protection_disable,
+        Opt::UsedDuringCommitProtectionDisable
+    );
+    flag!(opts.lock_aware, Opt::LockAware);
+    flag!(opts.read_lock_aware, Opt::ReadLockAware);
+
+    if let Some(ms) = opts.timeout_ms {
+        trx.set_option(Opt::Timeout(ms))
+            .map_err(|e| Status::internal(format!("set_option Timeout: {e}")))?;
+    }
+    if let Some(n) = opts.retry_limit {
+        trx.set_option(Opt::RetryLimit(n))
+            .map_err(|e| Status::internal(format!("set_option RetryLimit: {e}")))?;
+    }
+    if let Some(ms) = opts.max_retry_delay_ms {
+        trx.set_option(Opt::MaxRetryDelay(ms))
+            .map_err(|e| Status::internal(format!("set_option MaxRetryDelay: {e}")))?;
+    }
+    if let Some(n) = opts.size_limit {
+        trx.set_option(Opt::SizeLimit(n))
+            .map_err(|e| Status::internal(format!("set_option SizeLimit: {e}")))?;
+    }
+    for tag in &opts.tags {
+        trx.set_option(Opt::Tag(tag.clone()))
+            .map_err(|e| Status::internal(format!("set_option Tag: {e}")))?;
+    }
+    Ok(())
+}
+
 /// Transactions older than this are reaped. FDB caps transaction lifetimes at
 /// 5 seconds, so we clean up a half-second after that hard limit.
 const TXN_TTL: Duration = Duration::from_millis(5500);
@@ -307,6 +369,9 @@ impl FdbGateway for GatewayServer {
                 self.circuit_breaker.record_error();
                 Status::internal(e.to_string())
             })?;
+            if let Some(opts) = &req.options {
+                apply_transaction_options(&trx, opts)?;
+            }
             let id = uuid::Uuid::new_v4().to_string();
             tracing::Span::current().record("transaction_id", &id);
             self.transactions.insert(

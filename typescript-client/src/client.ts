@@ -5,6 +5,7 @@ import {
   FdbGatewayClient as ProtoClientConstructor,
   Key as ProtoKey,
   PingRequest,
+  TransactionOptions as ProtoTransactionOptions,
   WatchRequest,
 } from "./generated/fdb_gateway";
 import { PipelineBuilder } from "./pipeline";
@@ -12,6 +13,50 @@ import { Transaction } from "./transaction";
 import { Key, Value } from "./types";
 
 export { Key, Value };
+
+/**
+ * FDB transaction option flags passed to `begin({ transactionOptions: ... })`.
+ *
+ * All fields are optional and default to `false` / unset (option not applied).
+ * See the [FDB transaction options documentation](https://apple.github.io/foundationdb/api-general.html#transaction-options)
+ * for the effect of each flag.
+ */
+export interface TransactionOptions {
+  /** Accept a potentially stale read version for lower GRV latency. */
+  causalReadRisky?: boolean;
+  /** Disable the read-your-writes cache; reduces memory for large read-only transactions. */
+  readYourWritesDisable?: boolean;
+  /** The next write will not add a write conflict range. */
+  nextWriteNoWriteConflictRange?: boolean;
+  /** Allow reads and writes to the FDB system keyspace. */
+  accessSystemKeys?: boolean;
+  /** Allow reads from the FDB system keyspace. */
+  readSystemKeys?: boolean;
+  /** Lower priority than normal; yields to interactive workloads. */
+  priorityBatch?: boolean;
+  /** Highest FDB priority; reserved for system operations. */
+  prioritySystemImmediate?: boolean;
+  /** Enable read-your-writes semantics for snapshot reads. */
+  snapshotRywEnable?: boolean;
+  /** Disable read-your-writes semantics for snapshot reads. */
+  snapshotRywDisable?: boolean;
+  /** Allow operations to be used during commit. */
+  usedDuringCommitProtectionDisable?: boolean;
+  /** Transaction is aware of FDB lock-aware operations. */
+  lockAware?: boolean;
+  /** Read operations are lock-aware. */
+  readLockAware?: boolean;
+  /** Transaction timeout in milliseconds (0 = disabled). */
+  timeoutMs?: number;
+  /** Maximum number of automatic retries. */
+  retryLimit?: number;
+  /** Maximum delay between retries in milliseconds. */
+  maxRetryDelayMs?: number;
+  /** Maximum transaction size in bytes. */
+  sizeLimit?: number;
+  /** Tags attached to the transaction for tracing and profiling. */
+  tags?: string[];
+}
 
 /**
  * Options accepted by `FdbGatewayClient.connect()`.
@@ -184,10 +229,38 @@ export class FdbGatewayClient {
    * await tr.commit();
    * ```
    */
-  begin(opts?: { prefix?: Key; tenant?: string }): Promise<Transaction> {
+  begin(opts?: {
+    prefix?: Key;
+    tenant?: string;
+    transactionOptions?: TransactionOptions;
+  }): Promise<Transaction> {
+    const protoOpts = opts?.transactionOptions
+      ? ProtoTransactionOptions.create({
+          causalReadRisky: opts.transactionOptions.causalReadRisky ?? false,
+          readYourWritesDisable: opts.transactionOptions.readYourWritesDisable ?? false,
+          nextWriteNoWriteConflictRange:
+            opts.transactionOptions.nextWriteNoWriteConflictRange ?? false,
+          accessSystemKeys: opts.transactionOptions.accessSystemKeys ?? false,
+          readSystemKeys: opts.transactionOptions.readSystemKeys ?? false,
+          priorityBatch: opts.transactionOptions.priorityBatch ?? false,
+          prioritySystemImmediate: opts.transactionOptions.prioritySystemImmediate ?? false,
+          snapshotRywEnable: opts.transactionOptions.snapshotRywEnable ?? false,
+          snapshotRywDisable: opts.transactionOptions.snapshotRywDisable ?? false,
+          usedDuringCommitProtectionDisable:
+            opts.transactionOptions.usedDuringCommitProtectionDisable ?? false,
+          lockAware: opts.transactionOptions.lockAware ?? false,
+          readLockAware: opts.transactionOptions.readLockAware ?? false,
+          timeoutMs: opts.transactionOptions.timeoutMs,
+          retryLimit: opts.transactionOptions.retryLimit,
+          maxRetryDelayMs: opts.transactionOptions.maxRetryDelayMs,
+          sizeLimit: opts.transactionOptions.sizeLimit,
+          tags: opts.transactionOptions.tags ?? [],
+        })
+      : undefined;
+
     return new Promise((resolve, reject) => {
       this.stub.beginTransaction(
-        BeginTransactionRequest.create({ tenantName: opts?.tenant ?? "" }),
+        BeginTransactionRequest.create({ tenantName: opts?.tenant ?? "", options: protoOpts }),
         (err, response) => {
           if (err) return reject(err);
           resolve(new Transaction(this.stub, response.transactionId, opts?.prefix?.packed));

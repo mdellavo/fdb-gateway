@@ -51,7 +51,13 @@ class FdbGatewayClient:
         resp = self._stub.Ping(pb2.PingRequest(sent_at=sent_at))
         return time.perf_counter() - resp.sent_at
 
-    def start_transaction(self, *, prefix=None, tenant: str | None = None) -> Transaction:
+    def start_transaction(
+        self,
+        *,
+        prefix=None,
+        tenant: str | None = None,
+        transaction_options: dict | None = None,
+    ) -> Transaction:
         """Open a new server-side FDB transaction.
 
         Pass ``prefix`` to scope all key operations to a keyspace::
@@ -64,8 +70,28 @@ class FdbGatewayClient:
 
             with client.start_transaction(tenant="myapp") as tr:
                 tr.set([(Key(["k"]), Value(b"v"))])
+
+        Pass ``transaction_options`` to set FDB transaction option flags::
+
+            with client.start_transaction(transaction_options={
+                "causal_read_risky": True,
+                "priority_batch": True,
+            }) as tr:
+                ...
+
+        Supported keys (all optional, bool unless noted):
+        ``causal_read_risky``, ``read_your_writes_disable``,
+        ``next_write_no_write_conflict_range``, ``access_system_keys``,
+        ``read_system_keys``, ``priority_batch``, ``priority_system_immediate``,
+        ``snapshot_ryw_enable``, ``snapshot_ryw_disable``,
+        ``used_during_commit_protection_disable``, ``lock_aware``,
+        ``read_lock_aware``, ``timeout_ms`` (int), ``retry_limit`` (int),
+        ``max_retry_delay_ms`` (int), ``size_limit`` (int), ``tags`` (list[str]).
         """
-        resp = self._stub.BeginTransaction(pb2.BeginTransactionRequest(tenant_name=tenant or ""))
+        opts = pb2.TransactionOptions(**transaction_options) if transaction_options else None
+        resp = self._stub.BeginTransaction(
+            pb2.BeginTransactionRequest(tenant_name=tenant or "", options=opts)
+        )
         return Transaction(self._stub, resp.transaction_id, prefix=prefix)
 
     def watch(self, key: Key, *, tenant: str | None = None) -> None:

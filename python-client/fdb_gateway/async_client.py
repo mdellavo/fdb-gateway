@@ -52,7 +52,11 @@ class AsyncFdbGatewayClient:
         return time.perf_counter() - resp.sent_at
 
     async def start_transaction(
-        self, *, prefix=None, tenant: str | None = None
+        self,
+        *,
+        prefix=None,
+        tenant: str | None = None,
+        transaction_options: dict | None = None,
     ) -> AsyncTransaction:
         """Open a new server-side FDB transaction.
 
@@ -66,9 +70,21 @@ class AsyncFdbGatewayClient:
 
             async with await client.start_transaction(tenant="myapp") as tr:
                 await tr.set([(Key(["k"]), Value(b"v"))])
+
+        Pass ``transaction_options`` to set FDB transaction option flags::
+
+            async with await client.start_transaction(transaction_options={
+                "priority_batch": True,
+                "timeout_ms": 5000,
+            }) as tr:
+                ...
+
+        See :class:`FdbGatewayClient.start_transaction` for the full list of
+        supported option keys.
         """
+        opts = pb2.TransactionOptions(**transaction_options) if transaction_options else None
         resp = await self._stub.BeginTransaction(
-            pb2.BeginTransactionRequest(tenant_name=tenant or "")
+            pb2.BeginTransactionRequest(tenant_name=tenant or "", options=opts)
         )
         return AsyncTransaction(self._stub, resp.transaction_id, prefix=prefix)
 

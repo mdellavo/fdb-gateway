@@ -153,6 +153,7 @@ async fn test_set_get_roundtrip() {
     // Write in a transaction
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -177,6 +178,7 @@ async fn test_set_get_roundtrip() {
     // Read in a new transaction
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -211,6 +213,7 @@ async fn test_missing_key_returns_none() {
 
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -246,6 +249,7 @@ async fn test_rollback_discards_writes() {
     // Write and then rollback
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -270,6 +274,7 @@ async fn test_rollback_discards_writes() {
     // Verify key is absent
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -304,6 +309,7 @@ async fn test_delete() {
     // Write
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -328,6 +334,7 @@ async fn test_delete() {
     // Delete
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -349,6 +356,7 @@ async fn test_delete() {
     // Verify gone
     let txn_id3 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -386,6 +394,7 @@ async fn test_get_range_streaming() {
     // Write 50 keys: prefix + [i as u8]
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -421,6 +430,7 @@ async fn test_get_range_streaming() {
 
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -469,6 +479,7 @@ async fn test_get_range_with_limit() {
     // Write 20 keys
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -503,6 +514,7 @@ async fn test_get_range_with_limit() {
 
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -547,6 +559,7 @@ async fn test_get_range_descending() {
     // Write 10 keys
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -581,6 +594,7 @@ async fn test_get_range_descending() {
 
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -631,6 +645,7 @@ async fn test_batch_get() {
     // Write k1 and k2
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -661,6 +676,7 @@ async fn test_batch_get() {
     // Batch get including a missing key
     let txn_id2 = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -707,6 +723,7 @@ async fn test_reaper_evicts_expired_transaction() {
 
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -735,6 +752,7 @@ async fn test_reaper_commit_returns_not_found() {
 
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -761,6 +779,7 @@ async fn test_reaper_leaves_fresh_transactions_alone() {
 
     let txn_id = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -794,6 +813,7 @@ async fn test_reaper_evicts_multiple_expired_transactions() {
     for _ in 0..3 {
         let txn_id = c
             .begin_transaction(BeginTransactionRequest {
+                options: None,
                 tenant_name: String::new(),
             })
             .await
@@ -924,6 +944,7 @@ async fn rbac_no_tenants_claim_allows_all() {
 
     // Root keyspace
     c.begin_transaction(BeginTransactionRequest {
+        options: None,
         tenant_name: String::new(),
     })
     .await
@@ -945,6 +966,7 @@ async fn rbac_tenant_claim_allows_matching_tenant() {
         .ok();
 
     c.begin_transaction(BeginTransactionRequest {
+        options: None,
         tenant_name: "allowed-tenant".to_string(),
     })
     .await
@@ -961,6 +983,7 @@ async fn rbac_tenant_claim_denies_other_tenant() {
 
     let err = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: "bob".to_string(),
         })
         .await
@@ -985,6 +1008,7 @@ async fn rbac_tenant_claim_denies_root_keyspace() {
 
     let err = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(), // root keyspace
         })
         .await
@@ -1004,6 +1028,7 @@ async fn rbac_empty_tenants_claim_denies_all() {
 
     let err = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
@@ -1022,10 +1047,128 @@ async fn rbac_no_token_rejected_when_auth_enabled() {
 
     let err = c
         .begin_transaction(BeginTransactionRequest {
+            options: None,
             tenant_name: String::new(),
         })
         .await
         .expect_err("missing token should be rejected");
 
     assert_eq!(err.code(), tonic::Code::Unauthenticated);
+}
+
+// ---- Transaction options ----
+
+#[tokio::test]
+async fn test_transaction_options_causal_read_risky() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    // CausalReadRisky lowers latency by skipping a strict GRV.
+    // The transaction should open, write, and commit successfully.
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+            options: Some(TransactionOptions {
+                causal_read_risky: true,
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    c.set(SetRequest {
+        transaction_id: txn_id.clone(),
+        entries: vec![KeyValue {
+            key: Some(Key {
+                packed: b"opts_test_key".to_vec(),
+            }),
+            value: b"opts_test_val".to_vec(),
+        }],
+    })
+    .await
+    .unwrap();
+
+    c.commit(CommitRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_transaction_options_priority_batch() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    // PriorityBatch marks the transaction as a lower-priority batch workload.
+    // Should open and commit without error.
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+            options: Some(TransactionOptions {
+                priority_batch: true,
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    c.rollback(RollbackRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_transaction_options_tags() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    // Tags are used for tracing/profiling in FDB. Should be accepted without error.
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+            options: Some(TransactionOptions {
+                tags: vec!["integration-test".to_string()],
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    c.rollback(RollbackRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_transaction_options_none_is_backward_compatible() {
+    let addr = start_server().await;
+    let mut c = make_client(&addr).await;
+
+    // options: None should behave exactly like before — no regression.
+    let txn_id = c
+        .begin_transaction(BeginTransactionRequest {
+            tenant_name: String::new(),
+            options: None,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .transaction_id;
+
+    c.rollback(RollbackRequest {
+        transaction_id: txn_id,
+    })
+    .await
+    .unwrap();
 }

@@ -20,8 +20,32 @@ message KeyResult {
 
 // --- Transaction lifecycle ---
 
+// Per-transaction FDB option flags passed at BeginTransaction time.
+// Boolean fields default to false (option not applied).
+// Optional integer fields are only applied when explicitly set.
+message TransactionOptions {
+  bool   causal_read_risky                     = 1;  // Accept a potentially stale read version for lower latency (GRV skipped)
+  bool   read_your_writes_disable              = 2;  // Disable the RYW cache; reduces memory pressure for large read-only scans
+  bool   next_write_no_write_conflict_range    = 3;  // The next write operation will not add a write conflict range
+  bool   access_system_keys                    = 4;  // Allow reads and writes to the FDB system keyspace (\xff and beyond)
+  bool   read_system_keys                      = 5;  // Allow reads from the FDB system keyspace
+  bool   priority_batch                        = 6;  // Lower priority than normal transactions; yields to interactive workloads
+  bool   priority_system_immediate             = 7;  // Highest FDB priority; reserved for system operations
+  bool   snapshot_ryw_enable                   = 8;  // Enable read-your-writes semantics for snapshot reads
+  bool   snapshot_ryw_disable                  = 9;  // Disable read-your-writes semantics for snapshot reads
+  bool   used_during_commit_protection_disable = 10; // Allow operations to be used during commit (advanced)
+  bool   lock_aware                            = 11; // Transaction is aware of FDB lock-aware operations
+  bool   read_lock_aware                       = 12; // Read operations are lock-aware
+  optional int32  timeout_ms                   = 13; // Transaction timeout in milliseconds (0 = disabled)
+  optional int32  retry_limit                  = 14; // Maximum number of automatic retries (-1 = unlimited)
+  optional int32  max_retry_delay_ms           = 15; // Maximum delay between retries in milliseconds
+  optional int32  size_limit                   = 16; // Maximum transaction size in bytes
+  repeated string tags                         = 17; // Tags attached to the transaction for tracing and profiling
+}
+
 message BeginTransactionRequest  {
-  string tenant_name = 1; // empty = root keyspace; non-empty = FDB tenant-scoped transaction
+  string             tenant_name = 1; // empty = root keyspace; non-empty = FDB tenant-scoped transaction
+  TransactionOptions options     = 2; // optional FDB transaction option flags
 }
 message BeginTransactionResponse { string transaction_id = 1; }
 message CommitRequest            { string transaction_id = 1; }

@@ -263,3 +263,10 @@ pub use error::{Error, Result};
 pub use pipeline::{PipelineBuilder, PipelineResult};
 pub use transaction::Transaction;
 pub use types::{Key, MappedKeyValue, RangeOptions, TransactionMetrics, Value};
+
+/// FDB transaction option flags passed to [`AsyncFdbGatewayClient::begin_with_transaction_options`]
+/// and related methods.
+///
+/// All boolean fields default to `false` (option not applied).
+/// Optional integer fields are only sent when `Some(value)`.
+pub use proto::TransactionOptions as FdbTransactionOptions;

@@ -293,6 +293,34 @@ await client.watch(Key.pack("flag"), { tenant: "myapp" });
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
 
+**Transaction options** — pass FDB transaction option flags at `begin()` time for fine-grained latency / consistency trade-offs:
+
+```typescript
+// Lower priority so this transaction yields to interactive workloads
+const tr = await client.begin({
+  transactionOptions: { priorityBatch: true },
+});
+await tr.commit();
+
+// Accept a potentially stale read version for lower GRV latency
+const tr2 = await client.begin({
+  transactionOptions: { causalReadRisky: true },
+});
+const [val] = await tr2.get([Key.pack("counter")]);
+await tr2.commit();
+
+// Tag the transaction for tracing, set a 5-second timeout
+const tr3 = await client.begin({
+  transactionOptions: {
+    tags: ["background-job"],
+    timeoutMs: 5000,
+  },
+});
+await tr3.commit();
+```
+
+All `transactionOptions` fields are optional. Supported flags: `causalReadRisky`, `readYourWritesDisable`, `nextWriteNoWriteConflictRange`, `accessSystemKeys`, `readSystemKeys`, `priorityBatch`, `prioritySystemImmediate`, `snapshotRywEnable`, `snapshotRywDisable`, `usedDuringCommitProtectionDisable`, `lockAware`, `readLockAware`, `timeoutMs`, `retryLimit`, `maxRetryDelayMs`, `sizeLimit`, `tags`.
+
 **Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
 
 ```typescript
@@ -637,6 +665,29 @@ async with AsyncFdbGatewayClient("localhost:50051") as ac:
 ```
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
+
+**Transaction options** — pass FDB transaction option flags at `start_transaction()` time:
+
+```python
+# Lower priority so this transaction yields to interactive workloads
+with client.start_transaction(transaction_options={"priority_batch": True}) as tr:
+    tr.set([(Key(["k"]), Value(b"v"))])
+
+# Accept a potentially stale read version for lower GRV latency
+with client.start_transaction(transaction_options={"causal_read_risky": True}) as tr:
+    results = tr.get([Key(["counter"])])
+
+# Tag the transaction and set a 5-second timeout
+with client.start_transaction(transaction_options={
+    "tags": ["background-job"],
+    "timeout_ms": 5000,
+}) as tr:
+    ...
+```
+
+Async variant: `await client.start_transaction(transaction_options={...})` accepts the same dict.
+
+Supported keys: `causal_read_risky`, `read_your_writes_disable`, `next_write_no_write_conflict_range`, `access_system_keys`, `read_system_keys`, `priority_batch`, `priority_system_immediate`, `snapshot_ryw_enable`, `snapshot_ryw_disable`, `used_during_commit_protection_disable`, `lock_aware`, `read_lock_aware`, `timeout_ms` (int), `retry_limit` (int), `max_retry_delay_ms` (int), `size_limit` (int), `tags` (list[str]).
 
 **Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
 
@@ -994,6 +1045,44 @@ tokio::time::timeout(
 The sync client exposes the same methods: `client.watch(key) -> Result<()>` and `client.watch_with_tenant(key, tenant) -> Result<()>`.
 
 The gateway internally creates and commits a short-lived transaction to register the watch, then delivers a single notification when the key is set, cleared, or overwritten by any transaction.
+
+**Transaction options** — pass FDB transaction option flags when opening a transaction:
+
+```rust
+use fdb_gateway_client::FdbTransactionOptions;
+
+// Lower priority so this transaction yields to interactive workloads
+let mut tr = client.begin_with_transaction_options(FdbTransactionOptions {
+    priority_batch: true,
+    ..Default::default()
+}).await?;
+tr.commit().await?;
+
+// Accept a potentially stale read version for lower GRV latency
+let mut tr = client.begin_with_transaction_options(FdbTransactionOptions {
+    causal_read_risky: true,
+    ..Default::default()
+}).await?;
+let [val] = tr.get(&[Key::from_tuple(("counter",))]).await?;
+tr.commit().await?;
+
+// Combine with prefix or tenant via begin_with_all()
+let mut tr = client.begin_with_all(
+    None,                               // tenant
+    Some(Key::from_tuple(("users",))),  // prefix
+    Some(FdbTransactionOptions {
+        priority_batch: true,
+        timeout_ms: Some(5000),
+        tags: vec!["background".to_string()],
+        ..Default::default()
+    }),
+).await?;
+tr.commit().await?;
+```
+
+Available methods: `begin_with_transaction_options(opts)`, `begin_with_prefix_and_transaction_options(prefix, opts)`, `begin_with_tenant_and_transaction_options(tenant, opts)`, `begin_with_all(tenant, prefix, opts)`.
+
+The sync client exposes the same methods synchronously.
 
 **Read-version pinning** — share a consistent snapshot across multiple transactions without extra round-trips to the sequencer:
 
@@ -1801,7 +1890,7 @@ All metrics are served at `http://<METRICS_ADDR>/metrics` (default `http://local
 - [x] **Tenant support** — FDB 7.1+ tenant field on `BeginTransaction` to partition the keyspace per tenant
 - [x] **Versionstamp read** — `commit()` returns the 10-byte committed versionstamp (8-byte version + 2-byte batch order); `None`/`null` for read-only transactions; enables building monotonic event cursors
 - [x] **Read-version pinning** — `SetReadVersion` / `GetReadVersion` RPCs to share a consistent snapshot across multiple gateway transactions
-- [ ] **Transaction options** — pass FDB transaction option flags (e.g. `CAUSAL_READ_RISKY`, `READ_YOUR_WRITES_DISABLE`, `NEXT_WRITE_NO_WRITE_CONFLICT_RANGE`) via `BeginTransaction` for fine-grained latency / consistency trade-offs
+- [x] **Transaction options** — pass FDB transaction option flags (`causal_read_risky`, `read_your_writes_disable`, `priority_batch`, `timeout_ms`, `tags`, and 13 others) via `BeginTransaction` for fine-grained latency / consistency trade-offs; supported on all three clients
 - [ ] **Key selectors** — expose FDB key selectors (`last_less_than`, `first_greater_or_equal`, etc.) on `GetRange` for precise range boundary control without application-side key arithmetic
 - [ ] **Conflict range inspection** — `GetReadConflictRange` / `GetWriteConflictRange` RPCs so clients can introspect which keys a transaction has tracked; useful for debugging retry storms
 - [ ] **Estimated range size** — `GetEstimatedRangeSizeBytes` RPC to estimate storage footprint for a key range, enabling application-level sharding and split decisions

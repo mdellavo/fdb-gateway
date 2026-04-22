@@ -6,6 +6,7 @@ use tokio::runtime::Runtime;
 use crate::async_client::AsyncFdbGatewayClient;
 use crate::error::{Error, Result};
 use crate::pipeline::{PipelineBuilder, PipelineResult};
+use crate::proto::TransactionOptions;
 use crate::transaction::Transaction;
 
 /// Synchronous gRPC client for fdb-gateway.
@@ -118,6 +119,70 @@ impl FdbGatewayClient {
         let tr = self
             .rt
             .block_on(self.inner.begin_with_prefix_and_tenant(prefix, tenant))?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Open a new transaction with explicit FDB transaction option flags.
+    ///
+    /// See [`AsyncFdbGatewayClient::begin_with_transaction_options`] for full documentation.
+    pub fn begin_with_transaction_options(
+        &self,
+        options: TransactionOptions,
+    ) -> Result<Transaction> {
+        let tr = self
+            .rt
+            .block_on(self.inner.begin_with_transaction_options(options))?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Open a prefix-scoped transaction with explicit FDB transaction option flags.
+    pub fn begin_with_prefix_and_transaction_options(
+        &self,
+        prefix: crate::Key,
+        options: TransactionOptions,
+    ) -> Result<Transaction> {
+        let tr = self.rt.block_on(
+            self.inner
+                .begin_with_prefix_and_transaction_options(prefix, options),
+        )?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Open a tenant-scoped transaction with explicit FDB transaction option flags.
+    pub fn begin_with_tenant_and_transaction_options(
+        &self,
+        tenant: &str,
+        options: TransactionOptions,
+    ) -> Result<Transaction> {
+        let tr = self.rt.block_on(
+            self.inner
+                .begin_with_tenant_and_transaction_options(tenant, options),
+        )?;
+        Ok(Transaction {
+            inner: Some(tr),
+            rt: Arc::clone(&self.rt),
+        })
+    }
+
+    /// Open a transaction with tenant, prefix, and FDB transaction option flags all specified.
+    pub fn begin_with_all(
+        &self,
+        tenant: Option<&str>,
+        prefix: Option<crate::Key>,
+        options: Option<TransactionOptions>,
+    ) -> Result<Transaction> {
+        let tr = self
+            .rt
+            .block_on(self.inner.begin_with_all(tenant, prefix, options))?;
         Ok(Transaction {
             inner: Some(tr),
             rt: Arc::clone(&self.rt),
