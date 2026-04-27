@@ -1,5 +1,17 @@
 import { packTuple, type TupleItem, unpackTuple } from "./tuple";
 
+function isTupleItem(item: unknown): item is TupleItem {
+  return (
+    item === null ||
+    typeof item === "string" ||
+    typeof item === "bigint" ||
+    typeof item === "number" ||
+    typeof item === "boolean" ||
+    Buffer.isBuffer(item) ||
+    item instanceof Uint8Array
+  );
+}
+
 /**
  * A FoundationDB key encoded with the [FDB tuple layer].
  *
@@ -69,6 +81,31 @@ export class Key {
   }
 
   /**
+   * Encode key parts that may include non-native types, using `encoder` as a
+   * fallback for items that are not natively {@link TupleItem}-compatible.
+   *
+   * Analogous to Python's `Key([...], default=enc)`.
+   *
+   * @param items - Mixed array of native {@link TupleItem} values and custom
+   *   objects. Native items are passed through unchanged; others are converted
+   *   via `encoder`.
+   * @param encoder - Called for each item that is not a native `TupleItem`.
+   *   Must return a `TupleItem`.
+   *
+   * @example
+   * ```ts
+   * const key = Key.encode(
+   *   ["users", new Date()],
+   *   (obj) => (obj as Date).toISOString(),
+   * );
+   * ```
+   */
+  static encode(items: unknown[], encoder: (item: unknown) => TupleItem): Key {
+    const mapped = items.map((item) => (isTupleItem(item) ? item : encoder(item)));
+    return new Key(packTuple(mapped));
+  }
+
+  /**
    * Decode this key's packed bytes back into tuple components.
    *
    * @returns The decoded components in the same order they were passed to
@@ -120,6 +157,23 @@ export class Key {
 export class Value {
   /** The raw bytes stored in / retrieved from FoundationDB. */
   readonly bytes: Buffer;
+
+  /**
+   * Construct a `Value` from an arbitrary type using a provided encoder.
+   *
+   * Analogous to Python's `Value(obj, default=enc)`.
+   *
+   * @param value - Any value to encode.
+   * @param encoder - Converts `value` to `Buffer`, `Uint8Array`, or `string`.
+   *
+   * @example
+   * ```ts
+   * const v = Value.encode(new Date(), (d) => Buffer.from(d.toISOString()));
+   * ```
+   */
+  static encode<T>(value: T, encoder: (obj: T) => Buffer | Uint8Array | string): Value {
+    return new Value(encoder(value));
+  }
 
   /**
    * @param bytes - The value contents. A `string` is encoded as UTF-8. A

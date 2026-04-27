@@ -88,6 +88,33 @@ impl Key {
         Key(Bytes::from(crate::tuple::pack(value)))
     }
 
+    /// Construct a `Key` from an arbitrary type using a provided encoder.
+    ///
+    /// Use this when your custom type does not implement the FDB tuple traits.
+    /// The encoder receives the value and must return bytes (e.g. the output of
+    /// [`crate::tuple::pack`] after converting your type to supported forms).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use fdb_gateway_client::Key;
+    ///
+    /// let key = Key::encode_with(
+    ///     ("users", 99i64),
+    ///     |(ns, id)| fdb_gateway_client::tuple::pack((ns, id)),
+    /// );
+    /// let (ns, id): (String, i64) = key.unpack_tuple().unwrap();
+    /// assert_eq!(ns, "users");
+    /// assert_eq!(id, 99);
+    /// ```
+    pub fn encode_with<T, F, B>(value: T, encoder: F) -> Self
+    where
+        F: FnOnce(T) -> B,
+        B: Into<Bytes>,
+    {
+        Key(encoder(value).into())
+    }
+
     /// Decode this key's bytes using the [FDB tuple layer].
     ///
     /// The type `T` must implement [`crate::tuple::FromBytes`]. All bytes must
@@ -124,6 +151,27 @@ impl Value {
     /// Consume the value and return the underlying [`Bytes`].
     pub fn into_bytes(self) -> Bytes {
         self.0
+    }
+
+    /// Construct a `Value` from an arbitrary type using a provided encoder.
+    ///
+    /// This is the Rust equivalent of Python's `Value(obj, default=enc)` — a
+    /// way to convert a custom type to bytes without a separate step.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use fdb_gateway_client::Value;
+    ///
+    /// let value = Value::encode_with(42u64, |n: u64| n.to_be_bytes().to_vec());
+    /// assert_eq!(value.as_bytes(), &42u64.to_be_bytes());
+    /// ```
+    pub fn encode_with<T, F, B>(value: T, encoder: F) -> Self
+    where
+        F: FnOnce(T) -> B,
+        B: Into<Bytes>,
+    {
+        Value(encoder(value).into())
     }
 }
 

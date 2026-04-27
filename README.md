@@ -338,6 +338,29 @@ await tr2.rollback();
 
 `getReadVersion()` forces a GRV fetch from the FDB sequencer if needed and returns the version as a `number`. `setReadVersion(version)` bypasses the sequencer entirely — the transaction sees the database exactly as it was at that version.
 
+**Custom encoders** — convert application types to keys/values without a separate serialization step, analogous to the `default=` argument of `JSON.stringify`:
+
+```typescript
+// Value: encode any type by providing an encoder function
+const v = Value.encode(new Date(), (d) => Buffer.from(d.toISOString()));
+v.toString(); // "2024-01-15T12:00:00.000Z"
+
+// Key: encode mixed arrays that include non-native types
+// Native TupleItems (string, bigint, number, boolean, Buffer, null) pass through unchanged;
+// everything else goes through the encoder.
+class EventId { constructor(readonly id: bigint, readonly ts: Date) {} }
+const ev = new EventId(42n, new Date("2024-01-15"));
+
+const key = Key.encode(
+  ["events", ev],
+  (item) => {
+    const e = item as EventId;
+    return `${e.id}:${e.ts.toISOString()}`;
+  },
+);
+// stored as Key.pack("events", "42:2024-01-15T00:00:00.000Z")
+```
+
 ### Python
 
 ```bash
@@ -715,6 +738,39 @@ async with await client.start_transaction() as tr:
     results = await tr.get([Key(["counter"])])
 ```
 
+**Custom encoders** — convert application types to keys/values without a separate serialization step, analogous to the `default=` argument of `json.dumps`:
+
+```python
+import datetime
+
+# Value: encode any type by providing a default= encoder that returns bytes
+now = datetime.datetime.now(datetime.UTC)
+v = Value(now, default=lambda dt: dt.isoformat().encode())
+# v.value == b"2024-01-15T12:00:00+00:00"
+
+# Key: encode elements that include non-native types
+# Natively supported types (bytes, str, int, float, bool, None, uuid.UUID) pass through unchanged;
+# everything else goes through the default= encoder.
+key = Key(["events", now], default=lambda dt: dt.isoformat())
+key.pack()  # equivalent to Key(["events", "2024-01-15T12:00:00+00:00"]).pack()
+
+# Works with any application type
+from dataclasses import dataclass
+
+@dataclass
+class UserId:
+    tenant: str
+    uid: int
+
+def encode_user_id(obj):
+    if isinstance(obj, UserId):
+        return f"{obj.tenant}:{obj.uid}"
+    raise TypeError(f"Cannot encode {type(obj).__name__}")
+
+key = Key(["users", UserId("acme", 42)], default=encode_user_id)
+key.pack()  # Key(["users", "acme:42"]).pack()
+```
+
 ### Rust
 
 Add to `Cargo.toml`:
@@ -994,6 +1050,30 @@ let (ns, id, flag): (String, i64, bool) = tuple::unpack(&bytes).unwrap();
 ```
 
 Supported component types: `&str`/`String`, `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, `bool`, `&[u8]`/`Vec<u8>`, and nested tuples up to 13 elements. Raw byte keys are still accepted via `Key::from(bytes)`.
+
+**Custom encoders** — convert application types to keys/values without a separate serialization step, analogous to the `default=` argument of Python's `json.dumps`:
+
+```rust
+use fdb_gateway_client::{Key, Value};
+
+// Value: encode any type via a closure that returns anything Into<Bytes>
+let value = Value::encode_with(
+    chrono::Utc::now(),
+    |dt| dt.to_rfc3339().into_bytes(),
+);
+
+// Key: encode a value whose components include custom types by packing them inside the closure
+use fdb_gateway_client::tuple::pack;
+
+struct EventId { tenant: String, id: i64 }
+
+let ev = EventId { tenant: "acme".into(), id: 42 };
+let key = Key::encode_with(
+    ("events", ev),
+    |(prefix, e)| pack((prefix, e.tenant.as_str(), e.id)),
+);
+// equivalent to Key::from_tuple(("events", "acme", 42i64))
+```
 
 **Sync wrapper** (for non-async contexts):
 

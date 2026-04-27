@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import uuid as _uuid
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import fdb.tuple as _fdb_tuple
+
+# Types natively supported by the FDB tuple layer — used by Key.pack to decide
+# which elements need the default= encoder applied.
+_FDB_NATIVE = (bytes, str, int, float, bool, type(None), _uuid.UUID)
 
 
 @dataclass
@@ -85,14 +92,40 @@ class Key(list):
     Supported element types mirror the FDB tuple layer:
         bytes, str, int, float, bool, uuid.UUID, None
 
+    A ``default`` encoder can be provided to handle custom types — analogous to
+    the ``default=`` argument of :func:`json.dumps`.  For each element that is
+    not a natively-supported FDB tuple type, ``default(element)`` is called and
+    its return value (which must be a native type) is used instead.
+
     Example:
         Key(["users", 42, "name"]).pack()  # → bytes
         Key.unpack(packed_bytes)           # → Key(["users", 42, "name"])
+
+        import datetime
+        Key(["events", datetime.date.today()],
+            default=lambda d: d.isoformat()).pack()
     """
 
+    def __init__(
+        self,
+        items: Iterable = (),
+        *,
+        default: Callable[[Any], Any] | None = None,
+    ) -> None:
+        super().__init__(items)
+        self._default = default
+
     def pack(self) -> bytes:
-        """Serialize to FDB tuple-packed bytes."""
-        return _fdb_tuple.pack(tuple(self))
+        """Serialize to FDB tuple-packed bytes.
+
+        If a ``default`` encoder was supplied at construction, it is called for
+        each element that is not a natively FDB-tuple-encodable type.
+        """
+        if self._default is None:
+            return _fdb_tuple.pack(tuple(self))
+        return _fdb_tuple.pack(
+            tuple(item if isinstance(item, _FDB_NATIVE) else self._default(item) for item in self)
+        )
 
     @classmethod
     def unpack(cls, data: bytes) -> Key:
@@ -104,12 +137,40 @@ class Key(list):
 
 
 class Value:
-    """Wraps a raw byte string stored in FDB."""
+    """Wraps a raw byte string stored in FDB.
+
+    A ``default`` encoder can be provided to handle custom types — analogous to
+    the ``default=`` argument of :func:`json.dumps`.  When *value* is not
+    already ``bytes``, ``default(value)`` is called and its return value (which
+    must be ``bytes``) is stored.
+
+    Example::
+
+        import datetime
+        v = Value(datetime.datetime.now(),
+                  default=lambda dt: dt.isoformat().encode())
+    """
 
     __slots__ = ("value",)
 
-    def __init__(self, value: bytes) -> None:
-        self.value = value
+    def __init__(
+        self,
+        value: bytes | Any,
+        *,
+        default: Callable[[Any], bytes] | None = None,
+    ) -> None:
+        if isinstance(value, bytes):
+            self.value = value
+        elif default is not None:
+            result = default(value)
+            if not isinstance(result, bytes):
+                raise TypeError(f"default() must return bytes, got {type(result).__name__}")
+            self.value = result
+        else:
+            raise TypeError(
+                f"Value requires bytes, got {type(value).__name__}."
+                " Provide a default= encoder for custom types."
+            )
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Value):
