@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
+use fdb_gateway::concurrency::ConcurrencyLimiter;
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
 use fdb_gateway::server::GatewayServer;
@@ -54,7 +55,8 @@ async fn start_server() -> String {
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = GatewayServer::new(db, metrics, cb);
+    let limiter = Arc::new(ConcurrencyLimiter::new(0, Arc::clone(&metrics)));
+    let svc = GatewayServer::new(db, metrics, cb, limiter);
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()

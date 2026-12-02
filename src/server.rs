@@ -14,6 +14,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::auth::Claims;
 use crate::circuit_breaker::CircuitBreaker;
+use crate::concurrency::ConcurrencyLimiter;
 use crate::metrics::Metrics;
 use crate::proto::{
     fdb_gateway_server::FdbGateway, pipeline_command::Command as PipelineCmd,
@@ -254,10 +255,16 @@ pub struct GatewayServer {
     pub transactions: Arc<TransactionMap>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) circuit_breaker: Arc<CircuitBreaker>,
+    pub concurrency_limiter: Arc<ConcurrencyLimiter>,
 }
 
 impl GatewayServer {
-    pub fn new(db: Database, metrics: Arc<Metrics>, circuit_breaker: Arc<CircuitBreaker>) -> Self {
+    pub fn new(
+        db: Database,
+        metrics: Arc<Metrics>,
+        circuit_breaker: Arc<CircuitBreaker>,
+        concurrency_limiter: Arc<ConcurrencyLimiter>,
+    ) -> Self {
         let transactions = Arc::new(DashMap::new());
         Self::spawn_reaper(Arc::clone(&transactions), Arc::clone(&metrics));
         Self {
@@ -265,6 +272,7 @@ impl GatewayServer {
             transactions,
             metrics,
             circuit_breaker,
+            concurrency_limiter,
         }
     }
 
@@ -319,6 +327,7 @@ impl FdbGateway for GatewayServer {
         span.set_parent(parent_cx(&request));
         let _enter = span.enter();
 
+        let _permit = self.concurrency_limiter.try_acquire()?;
         let sent_at = request.into_inner().sent_at;
         self.metrics.record_rpc("ping", start, true);
         access_log("ping", "", 0, "", "-", peer, start, true, "ok");
@@ -350,6 +359,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             let req = request.into_inner();
             tenant = req.tenant_name.clone();
@@ -441,6 +451,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             // Verify ownership before removing; a not_found here is fine (reaper or race).
             {
@@ -524,6 +535,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             // Verify ownership before removing; drop lock before touching the map.
             let entry = self.get_entry(&id)?;
             let state = entry.lock().await;
@@ -577,6 +589,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
@@ -642,6 +655,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             let entry = self.get_entry(&req.transaction_id)?;
             let guard = entry.lock().await;
             check_txn_ownership(claims.as_deref(), &guard)?;
@@ -699,6 +713,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
@@ -788,6 +803,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
@@ -856,6 +872,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
@@ -919,6 +936,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
             let guard = entry.lock().await;
@@ -991,6 +1009,7 @@ impl FdbGateway for GatewayServer {
         let mut tenant = String::new();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             let entry = self.get_entry(&req.transaction_id)?;
 
             let mut guard = entry.lock().await;
@@ -1066,6 +1085,25 @@ impl FdbGateway for GatewayServer {
             descending = req.descending,
         );
         span.set_parent(parent);
+
+        let permit = match self.concurrency_limiter.try_acquire() {
+            Ok(p) => p,
+            Err(e) => {
+                self.metrics.record_rpc("get_range", start, false);
+                access_log(
+                    "get_range",
+                    &req.transaction_id,
+                    0,
+                    "",
+                    "-",
+                    peer,
+                    start,
+                    false,
+                    e.code().description(),
+                );
+                return Err(e);
+            }
+        };
 
         if let Err(e) = self.circuit_breaker.check() {
             self.metrics.record_rpc("get_range", start, false);
@@ -1155,6 +1193,7 @@ impl FdbGateway for GatewayServer {
         // lifetime, not just the initial request setup.
         tokio::spawn(
             async move {
+                let _permit = permit; // holds the concurrency slot for the full stream lifetime
                 let mut total_fetched: usize = 0;
                 let mut ok = true;
                 // For ascending: advance low boundary after each page.
@@ -1296,6 +1335,25 @@ impl FdbGateway for GatewayServer {
         );
         span.set_parent(parent);
 
+        let permit = match self.concurrency_limiter.try_acquire() {
+            Ok(p) => p,
+            Err(e) => {
+                self.metrics.record_rpc("get_mapped_range", start, false);
+                access_log(
+                    "get_mapped_range",
+                    &req.transaction_id,
+                    0,
+                    "",
+                    "-",
+                    peer,
+                    start,
+                    false,
+                    e.code().description(),
+                );
+                return Err(e);
+            }
+        };
+
         if let Err(e) = self.circuit_breaker.check() {
             self.metrics.record_rpc("get_mapped_range", start, false);
             access_log(
@@ -1383,6 +1441,7 @@ impl FdbGateway for GatewayServer {
 
         tokio::spawn(
             async move {
+                let _permit = permit; // holds the concurrency slot for the full stream lifetime
                 let mut total_fetched: usize = 0;
                 let mut ok = true;
                 let mut current_low = low;
@@ -1538,6 +1597,7 @@ impl FdbGateway for GatewayServer {
         let cmds_len = cmds.len();
 
         let result = (async {
+            let _permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             check_tenant_access(claims.as_deref(), &tenant_name)?;
             let mut trx = Some(
@@ -1866,6 +1926,7 @@ impl FdbGateway for GatewayServer {
         span.set_parent(parent);
 
         let result = (async {
+            let permit = self.concurrency_limiter.try_acquire()?;
             self.circuit_breaker.check()?;
             check_tenant_access(claims.as_deref(), &req.tenant_name)?;
             let key = req
@@ -1902,6 +1963,7 @@ impl FdbGateway for GatewayServer {
 
             tokio::spawn(
                 async move {
+                    let _permit = permit; // holds the concurrency slot until watch fires
                     match watch_fut.await {
                         Ok(()) => {
                             let _ = tx.send(Ok(WatchResponse {})).await;

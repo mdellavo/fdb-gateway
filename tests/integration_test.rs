@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
+use fdb_gateway::concurrency::ConcurrencyLimiter;
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::proto::fdb_gateway_client::FdbGatewayClient;
 use fdb_gateway::proto::fdb_gateway_server::FdbGatewayServer;
@@ -59,7 +60,8 @@ async fn start_server() -> String {
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = GatewayServer::new(db, metrics, cb);
+    let limiter = Arc::new(ConcurrencyLimiter::new(0, Arc::clone(&metrics)));
+    let svc = GatewayServer::new(db, metrics, cb, limiter);
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -108,7 +110,8 @@ async fn start_server_inspectable() -> (
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = GatewayServer::new(db, Arc::clone(&metrics), cb);
+    let limiter = Arc::new(ConcurrencyLimiter::new(0, Arc::clone(&metrics)));
+    let svc = GatewayServer::new(db, Arc::clone(&metrics), cb, limiter);
     let transactions = Arc::clone(&svc.transactions);
 
     tokio::spawn(async move {
@@ -126,6 +129,39 @@ async fn start_server_inspectable() -> (
     });
 
     (addr, transactions, metrics)
+}
+
+/// Spawn a GatewayServer with the given concurrency cap and return the address
+/// plus a shared handle to the limiter so tests can hold permits externally.
+async fn start_server_with_concurrency_limit(max: usize) -> (String, Arc<ConcurrencyLimiter>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to random port");
+    let addr = listener.local_addr().expect("get local addr").to_string();
+
+    init_fdb();
+
+    let cluster_file = std::env::var("FDB_CLUSTER_FILE")
+        .unwrap_or_else(|_| "/etc/foundationdb/fdb.cluster".to_string());
+
+    let db = foundationdb::Database::from_path(&cluster_file).expect("open FDB database");
+    let metrics = Arc::new(Metrics::new(&Registry::new()).expect("metrics init"));
+    let cb = Arc::new(CircuitBreaker::new(
+        CircuitBreakerConfig::from_env(),
+        Arc::clone(&metrics),
+    ));
+    let limiter = Arc::new(ConcurrencyLimiter::new(max, Arc::clone(&metrics)));
+    let svc = GatewayServer::new(db, metrics, cb, Arc::clone(&limiter));
+
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(FdbGatewayServer::new(svc))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .expect("server error");
+    });
+
+    (addr, limiter)
 }
 
 /// Return a key that is unique to this test run (uses a UUID prefix).
@@ -858,7 +894,8 @@ async fn start_server_with_auth(secret: &str) -> String {
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = GatewayServer::new(db, metrics, cb);
+    let limiter = Arc::new(ConcurrencyLimiter::new(0, Arc::clone(&metrics)));
+    let svc = GatewayServer::new(db, metrics, cb, limiter);
     let auth = AuthInterceptor::from_secret(secret);
 
     tokio::spawn(async move {
@@ -1171,4 +1208,51 @@ async fn test_transaction_options_none_is_backward_compatible() {
     })
     .await
     .unwrap();
+}
+
+// ---- Concurrency limit ----
+
+#[tokio::test]
+async fn test_concurrency_limit_rejects_excess_rpcs() {
+    let (addr, limiter) = start_server_with_concurrency_limit(1).await;
+    let mut client = make_client(&addr).await;
+
+    // Hold the single permit externally — simulates one RPC already in flight.
+    let _held = limiter.try_acquire().expect("should acquire permit");
+
+    // The server's slot is now full; ping must be rejected.
+    let err = client
+        .ping(PingRequest { sent_at: 0.0 })
+        .await
+        .expect_err("should be rejected while at capacity");
+    assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+
+    // Release the held permit.
+    drop(_held);
+
+    // Slot is free again; ping must succeed.
+    client
+        .ping(PingRequest { sent_at: 0.0 })
+        .await
+        .expect("should succeed after permit released");
+}
+
+#[tokio::test]
+async fn test_concurrency_limit_zero_is_unlimited() {
+    // limit=0 means no cap — all RPCs should succeed regardless.
+    let (addr, limiter) = start_server_with_concurrency_limit(0).await;
+    let mut client = make_client(&addr).await;
+
+    // Calling try_acquire on an unlimited limiter always succeeds.
+    let _p1 = limiter
+        .try_acquire()
+        .expect("unlimited should always succeed");
+    let _p2 = limiter
+        .try_acquire()
+        .expect("unlimited should always succeed");
+
+    client
+        .ping(PingRequest { sent_at: 0.0 })
+        .await
+        .expect("unlimited mode never rejects");
 }

@@ -33,6 +33,10 @@ pub struct Metrics {
     pub circuit_breaker_rejections: Counter,
     /// Number of times the circuit breaker has tripped to the open state.
     pub circuit_breaker_trips: Counter,
+    /// Number of RPCs currently executing (held from acquisition to handler return / stream end).
+    pub rpc_in_flight: Gauge,
+    /// Requests rejected because MAX_CONCURRENT_RPCS slots were all in use.
+    pub rpc_concurrency_rejected: Counter,
 }
 
 impl Metrics {
@@ -129,6 +133,18 @@ impl Metrics {
         ))?;
         registry.register(Box::new(circuit_breaker_trips.clone()))?;
 
+        let rpc_in_flight = Gauge::with_opts(Opts::new(
+            "fdb_gateway_rpc_in_flight",
+            "RPCs currently executing (held until handler return or stream end)",
+        ))?;
+        registry.register(Box::new(rpc_in_flight.clone()))?;
+
+        let rpc_concurrency_rejected = Counter::with_opts(Opts::new(
+            "fdb_gateway_rpc_concurrency_rejected_total",
+            "Requests rejected because MAX_CONCURRENT_RPCS slots were all occupied",
+        ))?;
+        registry.register(Box::new(rpc_concurrency_rejected.clone()))?;
+
         Ok(Self {
             rpc_duration,
             active_transactions,
@@ -144,6 +160,8 @@ impl Metrics {
             circuit_breaker_state,
             circuit_breaker_rejections,
             circuit_breaker_trips,
+            rpc_in_flight,
+            rpc_concurrency_rejected,
         })
     }
 

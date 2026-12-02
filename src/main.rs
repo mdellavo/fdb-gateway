@@ -10,6 +10,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use fdb_gateway::auth::AuthInterceptor;
 use fdb_gateway::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
+use fdb_gateway::concurrency::ConcurrencyLimiter;
 use fdb_gateway::http_json::{http_json_server, TlsConfig};
 use fdb_gateway::metrics::Metrics;
 use fdb_gateway::otel::{init_tracer, TracingInterceptor};
@@ -76,7 +77,8 @@ async fn main() -> anyhow::Result<()> {
         CircuitBreakerConfig::from_env(),
         Arc::clone(&metrics),
     ));
-    let svc = Arc::new(GatewayServer::new(db, metrics, cb));
+    let limiter = Arc::new(ConcurrencyLimiter::from_env(Arc::clone(&metrics)));
+    let svc = Arc::new(GatewayServer::new(db, metrics, cb, limiter));
     let auth_interceptor = AuthInterceptor::from_env();
 
     // Keep a handle to the transaction map so we can drain it after the gRPC
