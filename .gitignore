@@ -47,3 +47,9 @@ Thumbs.db
 # Terraform
 infra/.terraform/
 infra/.terraform.lock.hcl
+# State and variable files can contain secrets
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
