@@ -77,4 +77,4 @@ Requirements for native builds: Rust 1.85+ (Docker images use 1.88), `protoc`, a
 
 ## Changelog
 
-[CHANGELOG.md](CHANGELOG.md) is generated from git history by `scripts/changelog.sh` and regenerated automatically on every push to `main`. Don't edit it by hand.
+See [CHANGELOG.md](CHANGELOG.md). It is maintained by hand: add a bullet under today's date for notable changes.

@@ -52,8 +52,8 @@ examples/explorer/      # Static HTML explorer for the HTTP+JSON endpoint
 infra/                  # Terraform for AWS EKS (never commit *.tfstate / *.tfvars)
 docs/                   # Markdown docs (configuration, operations, development, roadmap)
 site/                   # GitHub Pages landing page (self-contained index.html)
-scripts/                # Dev certs/token generators, changelog.sh
-.github/workflows/      # ci.yml, changelog.yml, pages.yml
+scripts/                # Dev cert and JWT token generators
+.github/workflows/      # ci.yml, pages.yml
 ```
 
 ---
@@ -261,7 +261,7 @@ python-client/fdb_gateway/
 
 ## Changelog
 
-`CHANGELOG.md` is generated from git history by `scripts/changelog.sh` and regenerated on every push to `main` by `.github/workflows/changelog.yml`. Never edit it by hand; write clear commit subjects instead.
+`CHANGELOG.md` is maintained by hand. For each notable change, add a bullet under today's date (`## YYYY-MM-DD`, newest first; create the heading if needed). Write a plain past-tense sentence ("Added…", "Fixed…") with no trailing period. Skip formatting-only and other noise changes.
 
 ---
 
