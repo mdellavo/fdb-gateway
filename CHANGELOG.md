@@ -8,6 +8,7 @@ Notable changes by date. Add an entry under the date when you make a notable cha
 - Updated AGENTS.md with the full list of gateway environment variables, corrected proto stub guidance, and verification and safety notes
 - Added a GitHub Pages landing page in `site/` with a deploy workflow
 - Ignored `node_modules/` and `.env.*` files
+- Licensed the project under the GNU General Public License v3.0 or later
 
 ## 2026-12-18
 

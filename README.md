@@ -78,3 +78,7 @@ Requirements for native builds: Rust 1.85+ (Docker images use 1.88), `protoc`, a
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md). It is maintained by hand: add a bullet under today's date for notable changes.
+
+## License
+
+Licensed under the GNU General Public License v3.0 or later. See [LICENSE](LICENSE).
