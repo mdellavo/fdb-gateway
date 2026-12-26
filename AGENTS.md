@@ -22,12 +22,15 @@ The repo is a monorepo with four Rust crates and two language clients:
 
 FDB version is **7.3.29** everywhere (Docker images, client lib, cluster). Do not bump it casually — all three must stay in sync.
 
+Human-facing docs: `README.md` (overview), `docs/*.md`, and a README in each client/CLI/infra directory. Keep them in step with code changes (env vars, metrics, RPCs, CLI flags).
+
 ---
 
 ## Repository Layout
 
 ```
-src/                    # Gateway binary (server.rs, auth.rs, metrics.rs, otel.rs)
+src/                    # Gateway binary (main.rs, server.rs, auth.rs, http_json.rs, circuit_breaker.rs,
+                        #   concurrency.rs, metrics.rs, otel.rs); src/bin/status_exporter.rs
 client/src/             # Rust client library
 client/tests/           # Rust client integration tests (run inside Docker)
 tests/                  # Gateway-level integration tests (run inside Docker)
@@ -36,16 +39,21 @@ bench/src/              # Benchmark binaries
 proto/                  # Protobuf definitions
 python-client/
   fdb_gateway/          # Python package
-    proto/              # Generated gRPC stubs — gitignored, must regenerate
+    proto/              # Generated gRPC stubs (*_pb2*.py) — gitignored, must regenerate
   tests/                # Python e2e tests (testcontainers)
   scripts/              # generate_proto.sh
 typescript-client/
   src/
-    generated/          # Generated gRPC stubs — gitignored, must regenerate
+    generated/          # Generated gRPC stubs — committed; regenerate after proto changes
   tests/                # TypeScript e2e tests (testcontainers)
   scripts/              # generate_proto.sh
-docker/                 # Dockerfiles for all services
-.github/workflows/      # CI pipeline
+docker/                 # Dockerfiles, Prometheus config, Grafana provisioning + dashboards
+examples/explorer/      # Static HTML explorer for the HTTP+JSON endpoint
+infra/                  # Terraform for AWS EKS (never commit *.tfstate / *.tfvars)
+docs/                   # Markdown docs (configuration, operations, development, roadmap)
+site/                   # GitHub Pages landing page (self-contained index.html)
+scripts/                # Dev cert and JWT token generators
+.github/workflows/      # ci.yml, pages.yml
 ```
 
 ---
@@ -76,8 +84,9 @@ docker compose build rust-test    # test runner image
 After editing `proto/fdb_gateway.proto`:
 
 - **Rust**: nothing to do — `build.rs` regenerates at compile time; do not commit generated Rust files
-- **Python**: `cd python-client && bash scripts/generate_proto.sh` → commit the output under `fdb_gateway/proto/`
-- **TypeScript**: `cd typescript-client && bash scripts/generate_proto.sh` → commit the output under `src/generated/`
+- **Python**: `cd python-client && bash scripts/generate_proto.sh` — output is gitignored; do not commit it
+- **TypeScript**: `cd typescript-client && npm run generate` (needs `protoc`) → commit the output under `src/generated/`
+- Update all three clients and their tests when you add or change an RPC
 
 ---
 
@@ -167,15 +176,15 @@ Config locations:
 ## Docker Compose Profiles
 
 ```bash
-# Default — starts fdb, fdb-init, gateway, status-exporter, prometheus, grafana
+# Default — starts fdb, fdb-init, gateway, status-exporter, prometheus, grafana, jaeger
 docker compose up
 
 # Add Rust test runner
 docker compose --profile test run --rm rust-test
 
-# Add Jaeger for distributed tracing (UI at localhost:16686)
-docker compose --profile tracing up
 ```
+
+Jaeger (UI at `localhost:16686`) starts by default; there is no `tracing` profile.
 
 ---
 
@@ -189,8 +198,13 @@ docker compose --profile tracing up
 | `LISTEN_ADDR` | `0.0.0.0:50051` | gRPC listen address |
 | `METRICS_ADDR` | `0.0.0.0:9090` | Prometheus `/metrics` + `/healthz/*` HTTP |
 | `RUST_LOG` | `info` | Log level (`debug`, `info`, `warn`, `error`) |
+| `HTTP_ADDR` | (none) | Enables the HTTP+JSON listener (compose sets `0.0.0.0:8080`) |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | (none) | Enables TLS when both are set |
-| `JWT_SECRET` | (none) | Enables JWT auth when set |
+| `TLS_CLIENT_CA_FILE` | (none) | Enforces mTLS |
+| `JWT_SECRET` | (none) | Enables HS256 JWT auth when set |
+| `JWT_AUDIENCE` / `JWT_ISSUER` | (none) | Optional `aud` / `iss` validation |
+| `CB_ERROR_THRESHOLD` / `CB_WINDOW_SECS` / `CB_OPEN_SECS` | `5` / `10` / `30` | Circuit breaker |
+| `MAX_CONCURRENT_RPCS` | `0` | In-flight RPC cap (`0` = unlimited) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry OTLP endpoint |
 | `OTEL_SERVICE_NAME` | `fdb-gateway` | Trace service name |
 | `OTEL_SDK_DISABLED` | `false` | Set `true` to disable distributed tracing |
@@ -245,11 +259,34 @@ python-client/fdb_gateway/
 
 ---
 
+## Changelog
+
+`CHANGELOG.md` is maintained by hand. For each notable change, add a bullet under today's date (`## YYYY-MM-DD`, newest first; create the heading if needed). Write a plain past-tense sentence ("Added…", "Fixed…") with no trailing period. Skip formatting-only and other noise changes.
+
+---
+
+## Verifying a change
+
+1. `pre-commit run --all-files` (or the individual lint commands from CI).
+2. Run the affected test suites (Rust in Docker; Python/TypeScript after `docker compose build`).
+3. `cargo test --lib` runs the unit tests in `src/concurrency.rs` without a running cluster (compiling still needs `libfdb_c` and `protoc`).
+4. Update the relevant README/docs if behaviour, config, or metrics changed.
+
+---
+
+## Safety
+
+- Never commit secrets: JWT secrets, tokens, TLS keys (`certs/` is gitignored), `.env`, Terraform state or `*.tfvars`.
+- Dev defaults (Grafana `admin`/`admin`, JWT disabled, plaintext gRPC) are for local use only.
+- Don't push to `main` or change repo settings without being asked; don't run `terraform apply` (it creates billable AWS resources).
+
+---
+
 ## Key Gotchas
 
 1. **Rust tests must run inside Docker.** FDB's coordinator advertises its internal Docker IP; tests hang indefinitely if run from the macOS host.
 
-2. **Python and TypeScript proto stubs are gitignored.** Regenerate them with the `scripts/generate_proto.sh` scripts after any proto change, then commit the output. Rust stubs are never committed — they are generated at compile time by `build.rs`.
+2. **Python stubs are gitignored; TypeScript stubs are committed.** Regenerate Python stubs after every checkout or proto change (CI does this too). Regenerate and commit TypeScript stubs after proto changes. Rust code is generated at compile time by `build.rs` and never committed.
 
 3. **FDB version is pinned at 7.3.29.** The client library, Docker image, and cluster file must all match.
 
