@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fdb-gateway — a gRPC gateway for FoundationDB</title>
+<meta name="description" content="fdb-gateway is a Rust gRPC gateway for FoundationDB with TypeScript, Python and Rust clients.">
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #f5f7fa;
+    --border: #dfe3ea;
+    --text: #1c2430;
+    --muted: #5a6575;
+    --accent: #1f5fbf;
+    --accent-ink: #ffffff;
+    --radius: 10px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+  .wrap { width: min(100% - 2rem, 960px); margin-inline: auto; }
+  header { padding: clamp(3rem, 8vw, 5.5rem) 0 2.5rem; border-bottom: 1px solid var(--border); }
+  h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.1; margin: 0 0 .75rem; letter-spacing: -.02em; }
+  .pitch { font-size: clamp(1.05rem, 2.2vw, 1.3rem); color: var(--muted); margin: 0 0 1.75rem; max-width: 46rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+  .btn {
+    display: inline-block; padding: .65rem 1.15rem; border-radius: var(--radius);
+    font-weight: 600; text-decoration: none; border: 1px solid var(--accent);
+  }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); }
+  .btn.secondary { color: var(--accent); }
+  .btn:hover { filter: brightness(1.08); }
+  .btn:focus-visible, a:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
+  section { padding: 2.75rem 0; border-bottom: 1px solid var(--border); }
+  h2 { font-size: 1.5rem; margin: 0 0 1rem; letter-spacing: -.01em; }
+  p { margin: 0 0 1rem; }
+  a { color: var(--accent); }
+  pre, code { font-family: var(--mono); font-size: .9rem; }
+  pre {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 1rem 1.15rem; overflow-x: auto; margin: 0 0 1rem; line-height: 1.5;
+  }
+  :not(pre) > code { background: var(--surface); border: 1px solid var(--border); border-radius: 5px; padding: .05rem .35rem; }
+  .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.1rem 1.2rem; }
+  .card h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: .95rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  footer { padding: 2rem 0 3rem; color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>fdb-gateway</h1>
+    <p class="pitch">A gRPC gateway for FoundationDB, written in Rust. Clients use a stateful transaction API over the network without installing the FDB client library.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/mdellavo/fdb-gateway">View on GitHub</a>
+      <a class="btn secondary" href="#quick-start">Quick start</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="wrap">
+      <h2>What it does</h2>
+      <pre>TypeScript/Python/Rust client  ──gRPC / gRPC-Web──►  fdb-gateway  ──FDB C API──►  FoundationDB
+Browser / curl                 ──HTTP+JSON────────►</pre>
+      <p>The gateway holds FoundationDB transactions on the server, each identified by a UUID. Clients open a transaction, read and write with that ID, then commit or roll back. Keys use FDB tuple encoding packed in the client, so the gateway treats them as opaque bytes.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Features</h2>
+      <div class="grid">
+        <div class="card"><h3>Full transaction API</h3><p>Get, set, delete, clear range, streaming range and mapped-range scans, 12 atomic mutations, pipelined transactions, watches, read-version pinning and transaction options.</p></div>
+        <div class="card"><h3>FDB features</h3><p>Snapshot reads, keyspace prefixes, tenants, versionstamps, and per-transaction metrics returned from commit.</p></div>
+        <div class="card"><h3>Three protocols</h3><p>gRPC and gRPC-Web on one port, plus optional HTTP+JSON transcoding with Server-Sent Events for streaming RPCs.</p></div>
+        <div class="card"><h3>Security</h3><p>TLS, mutual TLS, HS256 JWT auth with tenant RBAC, and checks that a transaction is used only by the principal that opened it.</p></div>
+        <div class="card"><h3>Resilience</h3><p>Circuit breaker for FDB brownouts, optional concurrency limit, idle-transaction reaper and graceful shutdown.</p></div>
+        <div class="card"><h3>Observability</h3><p>Prometheus metrics, health endpoints, structured access logs, OpenTelemetry tracing, and bundled Grafana dashboards.</p></div>
+        <div class="card"><h3>Clients and tools</h3><p>TypeScript, Python (sync and asyncio) and Rust clients, a CLI, benchmarks, and a browser-based explorer.</p></div>
+        <div class="card"><h3>Deployment</h3><p>Docker Compose stack for local use and a Terraform module for AWS EKS with the FoundationDB operator.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="quick-start">
+    <div class="wrap">
+      <h2>Quick start</h2>
+      <p>Requires Docker with Docker Compose.</p>
+      <pre>git clone https://github.com/mdellavo/fdb-gateway.git
+cd fdb-gateway
+docker compose build
+docker compose up</pre>
+      <table>
+        <thead><tr><th>Service</th><th>Address</th></tr></thead>
+        <tbody>
+          <tr><td>Gateway gRPC / gRPC-Web</td><td><code>localhost:50051</code></td></tr>
+          <tr><td>Gateway HTTP+JSON</td><td><code>localhost:8080</code></td></tr>
+          <tr><td>Grafana</td><td><code>localhost:3000</code></td></tr>
+          <tr><td>Jaeger UI</td><td><code>localhost:16686</code></td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:1rem">Then call the gateway from Python:</p>
+      <pre>from fdb_gateway import FdbGatewayClient, Key, Value
+
+with FdbGatewayClient("localhost:50051") as client:
+    with client.start_transaction() as tr:
+        tr.set([(Key(["users", 42, "name"]), Value(b"Alice"))])</pre>
+      <p>Client setup for TypeScript, Python and Rust is in the <a href="https://github.com/mdellavo/fdb-gateway#repository-layout">repository README</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/mdellavo/fdb-gateway">github.com/mdellavo/fdb-gateway</a>
+  </div>
+</footer>
+</body>
+</html>
