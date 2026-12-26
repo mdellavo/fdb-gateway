@@ -16,13 +16,14 @@ bash scripts/generate_proto.sh   # gRPC stubs are gitignored; generate after che
 from fdb_gateway import FdbGatewayClient, Key, Value
 
 with FdbGatewayClient("localhost:50051") as client:
-
     # Write
     with client.start_transaction() as tr:
-        tr.set([
-            (Key(["users", 42, "name"]), Value(b"Alice")),
-            (Key(["users", 42, "age"]),  Value(b"\x1e")),
-        ])
+        tr.set(
+            [
+                (Key(["users", 42, "name"]), Value(b"Alice")),
+                (Key(["users", 42, "age"]), Value(b"\x1e")),
+            ]
+        )
 
     # Read
     with client.start_transaction() as tr:
@@ -33,7 +34,6 @@ with FdbGatewayClient("localhost:50051") as client:
     with client.start_transaction() as tr:
         for key, val in tr.get_range(Key(["users"]), Key(["users\x00"])):
             print(key, val.value)
-
 ```
 
 **Deleting data** — remove individual keys, clear a key range, or clear all keys under a prefix:
@@ -67,10 +67,12 @@ Accepts the same `limit`, `descending`, `page_size`, and `snapshot` kwargs as `g
 ```python
 # All keys in this transaction are stored as Key(["users", ...])
 with client.start_transaction(prefix="users") as tr:
-    tr.set([
-        (Key([42, "name"]), Value(b"Alice")),  # stored as Key(["users", 42, "name"])
-        (Key([42, "age"]),  Value(b"\x1e")),   # stored as Key(["users", 42, "age"])
-    ])
+    tr.set(
+        [
+            (Key([42, "name"]), Value(b"Alice")),  # stored as Key(["users", 42, "name"])
+            (Key([42, "age"]), Value(b"\x1e")),  # stored as Key(["users", 42, "age"])
+        ]
+    )
 
 # Range scan within the keyspace — results have the prefix stripped
 with client.start_transaction(prefix="users") as tr:
@@ -107,7 +109,7 @@ with FdbGatewayClient("localhost:50051") as client:
         .set([(Key(["k1"]), Value(b"v1")), (Key(["k2"]), Value(b"v2"))])
         .get([Key(["k1"]), Key(["k2"])])
         .get_range(Key(["k"]), Key(["k\x00"]))
-        .execute()   # single RPC; implicit commit
+        .execute()  # single RPC; implicit commit
     )
     # results[0] → None                  (set)
     # results[1] → PipelineGetResult
@@ -131,10 +133,7 @@ Pipeline supports all write operations: `set`, `delete`, `clear_range`, `clear_r
 **Async pipeline:**
 
 ```python
-results = await client.pipeline() \
-    .set([(Key(["k"]), Value(b"v"))]) \
-    .get([Key(["k"])]) \
-    .execute()
+results = await client.pipeline().set([(Key(["k"]), Value(b"v"))]).get([Key(["k"])]).execute()
 ```
 
 **Atomic mutations** — server-side operations that never conflict with each other:
@@ -144,7 +143,7 @@ import struct
 
 # Increment a little-endian 64-bit counter
 with client.start_transaction() as tr:
-    tr.add(Key(["hits"]), 1)   # delta is an int, auto-encoded as 8-byte LE
+    tr.add(Key(["hits"]), 1)  # delta is an int, auto-encoded as 8-byte LE
 
 # Bitwise AND / OR / XOR
 with client.start_transaction() as tr:
@@ -156,12 +155,7 @@ with client.start_transaction() as tr:
     tr.compare_and_clear(Key(["lock"]), b"expected")
 
 # Pipeline: all mutations in one round-trip
-results = (
-    client.pipeline()
-    .add(Key(["counter"]), 5)
-    .bit_or(Key(["flags"]), b"\x01")
-    .execute()
-)
+results = client.pipeline().add(Key(["counter"]), 5).bit_or(Key(["flags"]), b"\x01").execute()
 # results[0] → None (mutate, no payload)
 # results[1] → None
 # results[2] → None (implicit commit)
@@ -203,13 +197,13 @@ import fdb.tuple as fdb_tuple
 #
 # Mapper: for each index key ("index", ns, id), fetch all keys under ("data", ns, id, ...)
 mapper = fdb_tuple.pack(("data", ns, "{K[2]}", "{...}"))
-low  = Key(["index", ns])
+low = Key(["index", ns])
 high = Key(["index", ns + "\x00"])
 
 with client.start_transaction() as tr:
     for mkv in tr.get_mapped_range(low, high, mapper):
-        _, _, i = mkv.key          # index key: ("index", ns, i)
-        dk, dv = mkv.mapped[0]    # secondary row
+        _, _, i = mkv.key  # index key: ("index", ns, i)
+        dk, dv = mkv.mapped[0]  # secondary row
         print(i, dv.value)
 ```
 
@@ -245,7 +239,9 @@ def increment(tr, key):
     n = int.from_bytes(result.value, "big") if result else 0
     tr.set([(key, Value((n + 1).to_bytes(8, "big")))])
 
+
 increment(Key(["counter"]))
+
 
 # Pass an existing transaction to compose decorated functions
 @client.transactional
@@ -269,10 +265,7 @@ async with AsyncFdbGatewayClient("localhost:50051") as client:
             print(key, val.value)
 
     # Async pipeline
-    results = await client.pipeline() \
-        .set([(Key(["k"]), Value(b"v"))]) \
-        .get([Key(["k"])]) \
-        .execute()
+    results = await client.pipeline().set([(Key(["k"]), Value(b"v"))]).get([Key(["k"])]).execute()
 ```
 
 **TLS + JWT:**
@@ -290,7 +283,7 @@ with FdbGatewayClient("localhost:50051", credentials=creds, token="<jwt>") as cl
 
 ```python
 with FdbGatewayClient("localhost:50051") as client:
-    latency = client.ping()   # returns round-trip time in seconds
+    latency = client.ping()  # returns round-trip time in seconds
     print(f"gateway latency: {latency * 1000:.1f} ms")
 ```
 
@@ -307,13 +300,15 @@ client.watch(Key(["flag"]))
 # Background watch with a timeout
 fired = threading.Event()
 
+
 def do_watch():
     client.watch(Key(["flag"]))
     fired.set()
 
+
 t = threading.Thread(target=do_watch, daemon=True)
 t.start()
-fired.wait(timeout=30)   # False → timed out, True → key changed
+fired.wait(timeout=30)  # False → timed out, True → key changed
 
 # Tenant-scoped watch
 client.watch(Key(["flag"]), tenant="myapp")
@@ -343,10 +338,12 @@ with client.start_transaction(transaction_options={"causal_read_risky": True}) a
     results = tr.get([Key(["counter"])])
 
 # Tag the transaction and set a 5-second timeout
-with client.start_transaction(transaction_options={
-    "tags": ["background-job"],
-    "timeout_ms": 5000,
-}) as tr:
+with client.start_transaction(
+    transaction_options={
+        "tags": ["background-job"],
+        "timeout_ms": 5000,
+    }
+) as tr:
     ...
 ```
 
@@ -399,15 +396,18 @@ key.pack()  # equivalent to Key(["events", "2024-01-15T12:00:00+00:00"]).pack()
 # Works with any application type
 from dataclasses import dataclass
 
+
 @dataclass
 class UserId:
     tenant: str
     uid: int
 
+
 def encode_user_id(obj):
     if isinstance(obj, UserId):
         return f"{obj.tenant}:{obj.uid}"
     raise TypeError(f"Cannot encode {type(obj).__name__}")
+
 
 key = Key(["users", UserId("acme", 42)], default=encode_user_id)
 key.pack()  # Key(["users", "acme:42"]).pack()
