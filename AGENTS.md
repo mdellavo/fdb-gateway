@@ -163,7 +163,7 @@ Config locations:
 
 | Job | Depends on | What it does |
 |---|---|---|
-| `lint` | — | ruff, prettier, eslint, rustfmt, clippy (no Docker) |
+| `lint` | — | ruff (pinned), prettier, eslint, rustfmt, clippy, gateway unit tests (no Docker) |
 | `build` | — | Builds `fdb`, `gateway`, `rust-test` images; saves as `images.tar.gz` artifact |
 | `test-rust` | `build` | Loads images; `docker compose --profile test run --rm rust-test` |
 | `test-python` | `build` | Loads images; generates Python proto stubs; `pytest python-client/tests/` |
@@ -269,7 +269,7 @@ python-client/fdb_gateway/
 
 1. `pre-commit run --all-files` (or the individual lint commands from CI).
 2. Run the affected test suites (Rust in Docker; Python/TypeScript after `docker compose build`).
-3. `cargo test --lib` runs the unit tests in `src/concurrency.rs` without a running cluster (compiling still needs `libfdb_c` and `protoc`).
+3. `cargo test -p fdb-gateway --lib` runs the unit tests in `src/concurrency.rs` without a running cluster (compiling still needs `libfdb_c` and `protoc`); CI runs it in the `lint` job.
 4. Update the relevant README/docs if behaviour, config, or metrics changed.
 
 ---
