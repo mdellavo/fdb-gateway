@@ -16,6 +16,8 @@ build/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
 
 # Generated protobuf stubs (regenerate with scripts/generate_proto.sh)
 python-client/fdb_gateway/proto/fdb_gateway_pb2.py
@@ -24,6 +26,9 @@ python-client/fdb_gateway/proto/fdb_gateway_pb2_grpc.py
 # Sphinx build output
 docs/_build/
 python-client/docs/_build/
+
+# ── Node ─────────────────────────────────────────────────────────────────────
+node_modules/
 
 # ── Tools ────────────────────────────────────────────────────────────────────
 .python-version
