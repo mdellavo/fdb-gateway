@@ -20,7 +20,7 @@ test = [
     "testcontainers[compose]>=4.0",
 ]
 dev = [
-    "PyJWT>=2.8",
+    "PyJWT>=2.15.1",
 ]
 docs = [
     "sphinx>=7",
