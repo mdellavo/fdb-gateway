@@ -108,7 +108,7 @@ async fn async_set_get_roundtrip() {
     tr.commit().await.unwrap();
 
     let mut tr = client.begin().await.unwrap();
-    let results = tr.get(&[key.clone()]).await.unwrap();
+    let results = tr.get(std::slice::from_ref(&key)).await.unwrap();
     tr.commit().await.unwrap();
 
     assert_eq!(results[0], Some(val));
@@ -166,7 +166,7 @@ async fn async_delete() {
     tr.commit().await.unwrap();
 
     let mut tr = client.begin().await.unwrap();
-    tr.delete(&[key.clone()]).await.unwrap();
+    tr.delete(std::slice::from_ref(&key)).await.unwrap();
     tr.commit().await.unwrap();
 
     let mut tr = client.begin().await.unwrap();
@@ -486,7 +486,7 @@ async fn async_prefix_set_get() {
 
     // Read back through prefixed transaction
     let mut tr = client.begin_with_prefix(ns.clone()).await.unwrap();
-    let results = tr.get(&[user_key.clone()]).await.unwrap();
+    let results = tr.get(std::slice::from_ref(&user_key)).await.unwrap();
     tr.commit().await.unwrap();
     assert_eq!(results[0], Some(val.clone()));
 
@@ -607,7 +607,7 @@ async fn async_metrics_basic() {
     ])
     .await
     .unwrap();
-    tr.get(&[k1.clone()]).await.unwrap();
+    tr.get(std::slice::from_ref(&k1)).await.unwrap();
     let metrics: TransactionMetrics = tr.commit().await.unwrap();
 
     assert_eq!(metrics.keys_written, 2);
@@ -715,7 +715,7 @@ async fn sync_metrics_basic() {
 
         let mut tr = client.begin().unwrap();
         tr.set(&[(key.clone(), Value::from("v"))]).unwrap();
-        tr.get(&[key.clone()]).unwrap();
+        tr.get(std::slice::from_ref(&key)).unwrap();
         let metrics: TransactionMetrics = tr.commit().unwrap();
 
         assert_eq!(metrics.keys_written, 1);
@@ -745,7 +745,7 @@ async fn async_snapshot_get_returns_value() {
     tr.commit().await.unwrap();
 
     let mut tr = client.begin().await.unwrap();
-    let vals = tr.get_snapshot(&[key.clone()]).await.unwrap();
+    let vals = tr.get_snapshot(std::slice::from_ref(&key)).await.unwrap();
     tr.commit().await.unwrap();
 
     assert_eq!(vals[0], Some(Value::from("snap-val")));
@@ -1137,7 +1137,7 @@ async fn async_add_counter() {
     }
 
     let mut tr = client.begin().await.unwrap();
-    let vals = tr.get(&[key.clone()]).await.unwrap();
+    let vals = tr.get(std::slice::from_ref(&key)).await.unwrap();
     tr.commit().await.unwrap();
 
     let raw = vals[0].as_ref().unwrap();
@@ -1319,7 +1319,9 @@ async fn sync_add_counter() {
 // This mirrors the approach where the namespace is a literal in the mapper,
 // and {K[2]} is substituted with the integer pk.
 
-fn build_mapped_range_data(ns: &str) -> (Vec<(Key, Value)>, Vec<(Key, Value)>) {
+type KvPairs = Vec<(Key, Value)>;
+
+fn build_mapped_range_data(ns: &str) -> (KvPairs, KvPairs) {
     let mut data = Vec::new();
     let mut index = Vec::new();
     for pk in 0i32..5 {
@@ -1481,13 +1483,13 @@ async fn async_tenant_set_get() {
 
     // Read back inside tenant
     let mut tr = client.begin_with_tenant(&tenant).await.unwrap();
-    let vals = tr.get(&[k.clone()]).await.unwrap();
+    let vals = tr.get(std::slice::from_ref(&k)).await.unwrap();
     tr.commit().await.unwrap();
     assert_eq!(vals[0], Some(v.clone()), "tenant read-back failed");
 
     // Same key in root keyspace must be absent (tenant isolation)
     let mut tr = client.begin().await.unwrap();
-    let root_vals = tr.get(&[k.clone()]).await.unwrap();
+    let root_vals = tr.get(std::slice::from_ref(&k)).await.unwrap();
     tr.commit().await.unwrap();
     assert_eq!(root_vals[0], None, "key leaked into root keyspace");
 }
@@ -1513,7 +1515,7 @@ async fn async_tenant_isolation() {
 
     // Must not be visible from tenant B
     let mut tr = client.begin_with_tenant(&tenant_b).await.unwrap();
-    let vals = tr.get(&[k.clone()]).await.unwrap();
+    let vals = tr.get(std::slice::from_ref(&k)).await.unwrap();
     tr.commit().await.unwrap();
     assert_eq!(vals[0], None, "key from tenant A leaked into tenant B");
 }
@@ -1534,7 +1536,7 @@ async fn sync_tenant_set_get() {
         tr.commit().unwrap();
 
         let mut tr = client.begin_with_tenant(&tenant).unwrap();
-        let vals = tr.get(&[k.clone()]).unwrap();
+        let vals = tr.get(std::slice::from_ref(&k)).unwrap();
         tr.commit().unwrap();
         assert_eq!(vals[0], Some(v));
     })
@@ -1800,7 +1802,7 @@ async fn set_read_version_pins_snapshot() {
     // A transaction pinned to the old version should still see "v1".
     let mut tr3 = client.begin().await.unwrap();
     tr3.set_read_version(pinned).await.unwrap();
-    let results = tr3.get(&[key.clone()]).await.unwrap();
+    let results = tr3.get(std::slice::from_ref(&key)).await.unwrap();
     tr3.rollback().await.unwrap();
 
     assert_eq!(

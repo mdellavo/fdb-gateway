@@ -555,6 +555,14 @@ async fn build_tls_acceptor(cfg: &TlsConfig) -> anyhow::Result<tokio_rustls::Tls
         .ok_or_else(|| anyhow::anyhow!("no private key in TLS_KEY_FILE"))?;
     let key = PrivateKeyDer::Pkcs8(key);
 
+    // Explicit ring provider: the only rustls crypto backend this crate enables (and
+    // the one tonic's TLS uses). rustls deprecates it for lacking post-quantum key
+    // exchange; switching to aws-lc-rs is a separate decision.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()?;
+
     let mut tls_config = if let Some(ca_path) = &cfg.client_ca_path {
         use rustls::server::WebPkiClientVerifier;
         use rustls::RootCertStore;
@@ -565,12 +573,13 @@ async fn build_tls_acceptor(cfg: &TlsConfig) -> anyhow::Result<tokio_rustls::Tls
         for c in ca_certs {
             roots.add(c)?;
         }
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
-        ServerConfig::builder()
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build()?;
+        builder
             .with_client_cert_verifier(verifier)
             .with_single_cert(server_certs, key)?
     } else {
-        ServerConfig::builder()
+        builder
             .with_no_client_auth()
             .with_single_cert(server_certs, key)?
     };
