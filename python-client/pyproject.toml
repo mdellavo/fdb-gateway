@@ -7,7 +7,7 @@ name = "fdb-gateway-client"
 version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
-    "grpcio>=1.60",
+    "grpcio>=1.86.1",
     "grpcio-tools>=1.60",
     "foundationdb>=7.1",   # for fdb.tuple used in Key.pack/unpack
     "tqdm>=4.60",
