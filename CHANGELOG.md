@@ -2,6 +2,14 @@
 
 Notable changes by date. Add an entry under the date when you make a notable change.
 
+## 2026-12-28
+
+- Upgraded tonic, tonic-web, prost and prost-reflect to the 0.14/0.16 releases, with protobuf codegen moving to tonic-prost-build
+- Upgraded OpenTelemetry to 0.33 and tracing-opentelemetry to 0.34
+- Upgraded jsonwebtoken to 12 with unchanged validation rules, and added unit tests for token validation; an empty `JWT_SECRET` now rejects every token
+- Upgraded rand to 0.10 in the benchmarks and applied the Cargo minor and patch updates
+- Moved the Docker build images to Rust 1.100 (uuid 1.30 needs 1.89) and fixed new clippy and rustls deprecation warnings
+
 ## 2026-12-26
 
 - Upgraded TypeScript client dependencies to clear npm advisories, including `@grpc/grpc-js` and `protobufjs`; moved to testcontainers 12 and removed the unused `grpc-tools`
