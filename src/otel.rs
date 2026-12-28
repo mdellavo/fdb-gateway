@@ -77,10 +77,9 @@ impl Interceptor for TracingInterceptor {
 ///   Requiring an explicit endpoint avoids the `BatchSpanProcessor.Flush.ExportError`
 ///   noise that the SDK's localhost:4317 default produces when Jaeger isn't running.
 ///
-/// Returns the [`opentelemetry_sdk::trace::TracerProvider`] so the caller can
+/// Returns the [`opentelemetry_sdk::trace::SdkTracerProvider`] so the caller can
 /// shut it down cleanly (flushes the batch) before process exit.
-pub fn init_tracer() -> anyhow::Result<opentelemetry_sdk::trace::TracerProvider> {
-    use opentelemetry::KeyValue;
+pub fn init_tracer() -> anyhow::Result<opentelemetry_sdk::trace::SdkTracerProvider> {
     use opentelemetry_sdk::Resource;
 
     if std::env::var("OTEL_SDK_DISABLED")
@@ -98,15 +97,15 @@ pub fn init_tracer() -> anyhow::Result<opentelemetry_sdk::trace::TracerProvider>
     let service_name =
         std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "fdb-gateway".to_string());
 
-    let resource = Resource::new(vec![KeyValue::new("service.name", service_name)]);
+    let resource = Resource::builder().with_service_name(service_name).build();
 
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
         .build()
         .map_err(|e| anyhow::anyhow!("OTLP span exporter: {e}"))?;
 
-    let provider = opentelemetry_sdk::trace::TracerProvider::builder()
-        .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
         .with_resource(resource)
         .build();
 

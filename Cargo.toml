@@ -21,9 +21,10 @@ path = "src/bin/status_exporter.rs"
 
 [dependencies]
 tokio              = { version = "1",    features = ["full"] }
-tonic              = { version = "0.12", features = ["transport", "tls", "gzip", "zstd"] }
-prost              = "0.13"
-prost-types        = "0.13"
+tonic              = { version = "0.14", features = ["transport", "tls-ring", "gzip", "zstd"] }
+tonic-prost        = "0.14"
+prost              = "0.14"
+prost-types        = "0.14"
 foundationdb       = { version = "0.9",  features = ["fdb-7_3", "tenant-experimental"] }
 bytes              = "1"
 futures            = "0.3"
@@ -38,12 +39,12 @@ axum               = "0.7"
 serde_json         = "1"
 serde              = { version = "1", features = ["derive"] }
 jsonwebtoken       = { version = "12", features = ["rust_crypto"] }
-opentelemetry            = { version = "0.27", features = ["trace"] }
-opentelemetry_sdk        = { version = "0.27", features = ["rt-tokio"] }
-opentelemetry-otlp       = { version = "0.27", features = ["grpc-tonic"] }
-tracing-opentelemetry    = "0.28"
-tonic-web                = "0.12"
-prost-reflect            = { version = "0.14", features = ["serde"] }
+opentelemetry            = { version = "0.33", features = ["trace"] }
+opentelemetry_sdk        = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp       = { version = "0.33", default-features = false, features = ["trace", "grpc-tonic", "internal-logs"] }
+tracing-opentelemetry    = "0.34"
+tonic-web                = "0.14"
+prost-reflect            = { version = "0.16", features = ["serde"] }
 rustls                   = { version = "0.23", features = ["ring"] }
 rustls-pemfile           = "2"
 rustls-pki-types         = "1"
@@ -59,7 +60,7 @@ jsonwebtoken  = { version = "12", features = ["rust_crypto"] }
 serde_json    = "1"
 
 [build-dependencies]
-tonic-build = "0.12"
+tonic-prost-build = "0.14"
 
 [lints.clippy]
 # tonic::Status is intentionally large; all service methods return Result<_, Status>

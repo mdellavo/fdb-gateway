@@ -324,7 +324,7 @@ impl FdbGateway for GatewayServer {
             "rpc.service" = "FdbGateway",
             "rpc.method" = "Ping",
         );
-        span.set_parent(parent_cx(&request));
+        let _ = span.set_parent(parent_cx(&request));
         let _enter = span.enter();
 
         let _permit = self.concurrency_limiter.try_acquire()?;
@@ -349,7 +349,7 @@ impl FdbGateway for GatewayServer {
             "db.system" = "foundationdb",
             transaction_id = tracing::field::Empty,
         );
-        span.set_parent(parent_cx(&request));
+        let _ = span.set_parent(parent_cx(&request));
         let _enter = span.enter();
 
         // Grab claims and peer before consuming the request.
@@ -584,7 +584,7 @@ impl FdbGateway for GatewayServer {
             "db.system" = "foundationdb",
             transaction_id = %req.transaction_id,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -650,7 +650,7 @@ impl FdbGateway for GatewayServer {
             "db.system" = "foundationdb",
             transaction_id = %req.transaction_id,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -708,7 +708,7 @@ impl FdbGateway for GatewayServer {
             transaction_id = %req.transaction_id,
             keys_count = req.keys.len(),
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -798,7 +798,7 @@ impl FdbGateway for GatewayServer {
             transaction_id = %req.transaction_id,
             keys_count = req.entries.len(),
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -867,7 +867,7 @@ impl FdbGateway for GatewayServer {
             transaction_id = %req.transaction_id,
             keys_count = req.keys.len(),
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -931,7 +931,7 @@ impl FdbGateway for GatewayServer {
             "db.operation" = "clear_range",
             transaction_id = %req.transaction_id,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -1004,7 +1004,7 @@ impl FdbGateway for GatewayServer {
             "db.operation" = "atomic_op",
             transaction_id = %req.transaction_id,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let mut tenant = String::new();
 
@@ -1084,7 +1084,7 @@ impl FdbGateway for GatewayServer {
             transaction_id = %req.transaction_id,
             descending = req.descending,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
 
         let permit = match self.concurrency_limiter.try_acquire() {
             Ok(p) => p,
@@ -1333,7 +1333,7 @@ impl FdbGateway for GatewayServer {
             transaction_id = %req.transaction_id,
             descending = req.descending,
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
 
         let permit = match self.concurrency_limiter.try_acquire() {
             Ok(p) => p,
@@ -1592,7 +1592,7 @@ impl FdbGateway for GatewayServer {
             "db.system" = "foundationdb",
             commands_count = cmds.len(),
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
         let _enter = span.enter();
         let cmds_len = cmds.len();
 
@@ -1923,7 +1923,7 @@ impl FdbGateway for GatewayServer {
             "db.system" = "foundationdb",
             "db.operation" = "watch",
         );
-        span.set_parent(parent);
+        let _ = span.set_parent(parent);
 
         let result = (async {
             let permit = self.concurrency_limiter.try_acquire()?;

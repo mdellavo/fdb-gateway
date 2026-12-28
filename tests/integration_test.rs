@@ -900,7 +900,7 @@ async fn start_server_with_auth(secret: &str) -> String {
 
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .layer(tonic::service::interceptor(auth))
+            .layer(tonic::service::InterceptorLayer::new(auth))
             .add_service(
                 FdbGatewayServer::new(svc)
                     .accept_compressed(CompressionEncoding::Gzip)

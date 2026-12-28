@@ -134,8 +134,8 @@ async fn main() -> anyhow::Result<()> {
     let mut builder = tonic::transport::Server::builder()
         .accept_http1(true)
         .layer(GrpcWebLayer::new())
-        .layer(tonic::service::interceptor(TracingInterceptor))
-        .layer(tonic::service::interceptor(auth_interceptor));
+        .layer(tonic::service::InterceptorLayer::new(TracingInterceptor))
+        .layer(tonic::service::InterceptorLayer::new(auth_interceptor));
 
     // Enable gzip and zstd compression on the service.  The server will:
     //   • accept compressed requests from clients that send them, and
