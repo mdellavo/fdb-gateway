@@ -4,6 +4,11 @@ Notable changes by date. Add an entry under the date when you make a notable cha
 
 ## 2026-12-26
 
+- Upgraded TypeScript client dependencies to clear npm advisories, including `@grpc/grpc-js` and `protobufjs`; moved to testcontainers 12 and removed the unused `grpc-tools`
+- Regenerated the TypeScript gRPC stubs with ts-proto 2.25
+- Updated GitHub Actions to current major versions, moved CI to Node 26 and pinned ruff to 0.17.8 in CI and pre-commit
+- Added the gateway unit tests (`cargo test -p fdb-gateway --lib`) to CI
+- Added Dependabot for GitHub Actions, Cargo, npm and pip with grouped minor and patch updates
 - Split the README into a short overview plus per-package READMEs and `docs/` pages for configuration, operations, development and the roadmap
 - Updated AGENTS.md with the full list of gateway environment variables, corrected proto stub guidance, and verification and safety notes
 - Added a GitHub Pages landing page in `site/` with a deploy workflow
