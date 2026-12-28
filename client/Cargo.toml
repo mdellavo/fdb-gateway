@@ -5,17 +5,18 @@ edition = "2021"
 description = "Rust client library for the fdb-gateway gRPC service (sync + async)"
 
 [dependencies]
-tonic        = { version = "0.12", features = ["transport", "tls", "gzip", "zstd"] }
-prost        = "0.13"
+tonic        = { version = "0.14", features = ["transport", "tls-ring", "gzip", "zstd"] }
+tonic-prost  = "0.14"
+prost        = "0.14"
 tokio        = { version = "1", features = ["rt", "rt-multi-thread"] }
 bytes        = "1"
 futures      = "0.3"
 tokio-stream = "0.1"
 thiserror    = "2"
 fdb_tuple    = "0.4"
-opentelemetry     = { version = "0.27", features = ["trace"] }
+opentelemetry     = { version = "0.33", features = ["trace"] }
 tracing           = "0.1"
-tracing-opentelemetry = "0.28"
+tracing-opentelemetry = "0.34"
 
 [dev-dependencies]
 tokio        = { version = "1", features = ["full"] }
@@ -26,7 +27,7 @@ tokio-stream = "0.1"
 uuid         = { version = "1", features = ["v4"] }
 
 [build-dependencies]
-tonic-build = "0.12"
+tonic-prost-build = "0.14"
 
 [lints.clippy]
 result_large_err = "allow"

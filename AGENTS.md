@@ -241,9 +241,9 @@ Jaeger (UI at `localhost:16686`) starts by default; there is no `tracing` profil
 - `Mutate` — atomic mutations (add, bit ops, set_versionstamped_key/value, etc.)
 - `GetMappedRange`, `Watch`, `Ping`, `Pipeline` — additional operations
 
-### tonic-build `google.protobuf.Empty` mapping
+### tonic-prost-build `google.protobuf.Empty` mapping
 
-tonic-build 0.12 maps `google.protobuf.Empty` return types to Rust's unit type `()`, not `prost_types::Empty`. Use `Response::new(())` for any RPC method that returns `Empty` in the proto.
+tonic-prost-build 0.14 (as tonic-build 0.12 did) maps `google.protobuf.Empty` return types to Rust's unit type `()`, not `prost_types::Empty`. Use `Response::new(())` for any RPC method that returns `Empty` in the proto.
 
 ### Python client structure
 

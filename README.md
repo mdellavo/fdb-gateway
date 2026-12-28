@@ -73,7 +73,7 @@ pre-commit run --all-files                         # ruff, prettier, eslint, rus
 
 Python and TypeScript tests use testcontainers against the pre-built images; see [docs/development.md](docs/development.md). CI (`.github/workflows/ci.yml`) runs lint plus all three test suites.
 
-Requirements for native builds: Rust 1.85+ (Docker images use 1.88), `protoc`, and the FoundationDB 7.3.29 client library. Clients need Python 3.10+ or Node.js (the TypeScript tests need 22.22+; CI uses 26).
+Requirements for native builds: Rust 1.89+ (Docker images use 1.100), `protoc`, and the FoundationDB 7.3.29 client library. Clients need Python 3.10+ or Node.js (the TypeScript tests need 22.22+; CI uses 26).
 
 ## Changelog
 

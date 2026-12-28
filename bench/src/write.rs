@@ -16,7 +16,7 @@ use anyhow::Result;
 use clap::Parser;
 use fdb_gateway_client::{AsyncFdbGatewayClient, Key, Value};
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use rand::Rng;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -65,7 +65,7 @@ async fn worker(
     value_size: usize,
     out: Arc<Mutex<WorkerResult>>,
 ) {
-    let mut rng = StdRng::from_entropy();
+    let mut rng: StdRng = rand::make_rng();
     let mut local = WorkerResult::default();
 
     while Instant::now() < deadline {
