@@ -82,7 +82,8 @@ pub(crate) fn validate_token(
     issuer: Option<&str>,
     token: &str,
 ) -> Result<Claims, jsonwebtoken::errors::Error> {
-    let key = DecodingKey::from_secret(secret.as_bytes());
+    // jsonwebtoken >= 10 rejects an empty HMAC secret here (InvalidKeyFormat).
+    let key = DecodingKey::from_secret(secret.as_bytes())?;
     let mut validation = Validation::new(Algorithm::HS256);
     if let Some(aud) = audience {
         validation.set_audience(&[aud]);
@@ -123,5 +124,93 @@ impl Interceptor for AuthInterceptor {
         request.extensions_mut().insert(Arc::new(claims));
 
         Ok(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use serde_json::{json, Value};
+
+    const SECRET: &str = "unit-test-secret";
+
+    fn now() -> u64 {
+        jsonwebtoken::get_current_timestamp()
+    }
+
+    fn token(alg: Algorithm, secret: &str, claims: &Value) -> String {
+        let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
+        encode(&Header::new(alg), claims, &key).unwrap()
+    }
+
+    fn hs256(claims: Value) -> String {
+        token(Algorithm::HS256, SECRET, &claims)
+    }
+
+    #[test]
+    fn accepts_valid_hs256_token_and_reads_claims() {
+        let t = hs256(json!({ "sub": "alice", "exp": now() + 300, "tenants": ["t1"] }));
+        let claims = validate_token(SECRET, None, None, &t).unwrap();
+        assert_eq!(claims.sub.as_deref(), Some("alice"));
+        assert_eq!(claims.tenants, Some(vec!["t1".to_string()]));
+    }
+
+    #[test]
+    fn rejects_wrong_secret() {
+        let t = token(
+            Algorithm::HS256,
+            "other-secret",
+            &json!({ "exp": now() + 300 }),
+        );
+        assert!(validate_token(SECRET, None, None, &t).is_err());
+    }
+
+    #[test]
+    fn rejects_other_algorithms() {
+        let t = token(Algorithm::HS384, SECRET, &json!({ "exp": now() + 300 }));
+        assert!(validate_token(SECRET, None, None, &t).is_err());
+    }
+
+    #[test]
+    fn rejects_expired_token_beyond_leeway() {
+        // Default leeway is 60 s; expire well outside it.
+        let t = hs256(json!({ "exp": now() - 120 }));
+        assert!(validate_token(SECRET, None, None, &t).is_err());
+    }
+
+    #[test]
+    fn rejects_token_without_exp() {
+        let t = hs256(json!({ "sub": "alice" }));
+        assert!(validate_token(SECRET, None, None, &t).is_err());
+    }
+
+    #[test]
+    fn enforces_audience_when_configured() {
+        let good = hs256(json!({ "exp": now() + 300, "aud": "fdb-gateway" }));
+        let bad = hs256(json!({ "exp": now() + 300, "aud": "other" }));
+        let missing = hs256(json!({ "exp": now() + 300 }));
+        assert!(validate_token(SECRET, Some("fdb-gateway"), None, &good).is_ok());
+        assert!(validate_token(SECRET, Some("fdb-gateway"), None, &bad).is_err());
+        // Current behaviour (jsonwebtoken 9 and 12): `aud` is checked only when
+        // present, because it is not in `required_spec_claims`.
+        assert!(validate_token(SECRET, Some("fdb-gateway"), None, &missing).is_ok());
+    }
+
+    #[test]
+    fn enforces_issuer_when_configured() {
+        let good = hs256(json!({ "exp": now() + 300, "iss": "https://auth.example" }));
+        let bad = hs256(json!({ "exp": now() + 300, "iss": "https://evil.example" }));
+        assert!(validate_token(SECRET, None, Some("https://auth.example"), &good).is_ok());
+        assert!(validate_token(SECRET, None, Some("https://auth.example"), &bad).is_err());
+        // As with `aud`, a missing `iss` is not rejected (not a required claim).
+        let missing = hs256(json!({ "exp": now() + 300 }));
+        assert!(validate_token(SECRET, None, Some("https://auth.example"), &missing).is_ok());
+    }
+
+    #[test]
+    fn rejects_everything_with_empty_secret() {
+        let t = token(Algorithm::HS256, "x", &json!({ "exp": now() + 300 }));
+        assert!(validate_token("", None, None, &t).is_err());
     }
 }
